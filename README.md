@@ -144,7 +144,7 @@ docs/protocol.md          协议证据
 ## 已知限制
 
 - 上游仓库 2026-12-17 起为 404，无法从上游同步；升级或重装需用本地补丁集重放本地修改，补丁集放在插件包之外。
-- 上游流式样本尚未在真机抓取：SSE 安全网按 OpenAI 兼容 SSE 规格实现（`[DONE]`、`reasoning_content` / `reasoning`）。回声重写只覆盖 `KNOWN_MODEL_ECHO_ALIASES` 中已有 usage 证据的标签（含 `deepseek-ai/...` 上游池标签与 `glm5.3flash`）；未知 `model` 值一律透传，不掩饰真实换模型。历史 `usage.jsonl` 中已落盘的 raw `served` 不会回溯改写，只影响后续响应。
+- 上游原始流式样本未单独抓取：SSE 安全网按 OpenAI 兼容 SSE 规格实现（`[DONE]`、`reasoning_content` / `reasoning`）。2026-12-17 经 3426 流式最小请求验证 `freepi/deepseek-v4.1-flash` 响应 `model` 与 `usage.served` 均为公开 id；回声重写只覆盖 `KNOWN_MODEL_ECHO_ALIASES` 中已有 usage 证据的标签（含 `deepseek-ai/...` 上游池标签与 `glm5.3flash`），未知 `model` 值一律透传，不掩饰真实换模型。
 - 每模型上下文 / 输出当前统一用 CLI 保守值 200,000 / 32,768；官网标称值（如 1M）未采用，目录也未提供 efforts，所以不生成 `variants`。
 - 402 / 403 / 429 冷却为账号级短冷却（402 5 分钟、403 1 分钟、429 按 `Retry-After` 上限 30 分钟）；模型级 403 不冷却，但连续失败可能让整号短暂等待。
 - 0.6.36 下广告保活与真机流式长连接只在离线 mock 覆盖，真实上游行为未验证；`deepseek-v4.1-flash` 实际后端版本需另跑指纹确认。
