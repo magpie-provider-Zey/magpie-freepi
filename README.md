@@ -1,33 +1,39 @@
-# magpie-FreePI
+<div align="center">
 
-把 free-pi（freepi.ai）的模型池接进 magpie。本机安装版是上游 0.1.11（commit `97b8de5`）的本地补丁版：
-`CLIENT_VERSION` 为 **0.6.36**（服务端最低 0.6.28），模型兜底表对齐 2026-12-17 线上目录 32 条。
+# free-pi for magpie
 
-## 功能
+### 免费的模型池也接进来：32 条目录自动同步，看广告保活维持免费额度，流式对话走 OpenAI 兼容 SSE。
 
-- GitHub 设备码登录，也可以粘贴已有的 Bearer token。
-- 模型列表跟随 free-pi 官方 `/client-version` 目录自动更新，支持流式对话；`config` 与 `provider.models` 共用同一目录来源。
-- 广告保活受插件选项 `ads_keepalive` 控制（默认开启）；只读钩子（`loader` / `provider.models` / `usage`）不触发广告。
-- 非 2xx 错误保留状态码、`code`/`message` 与 `Retry-After`，只在 JSON 错误体追加中文 `hint`（`error.hint`）和 `x-freepi-error-kind` 头；插件不自动重试、不自动换号。
-- 同账号广告与对话串行 + 小幅抖动；402/403/429 后本地短冷却（回 `429 account_cooldown` + `Retry-After`）。
-- 成功流式响应经 SSE 安全网：只重写已知回声 `model`、`reasoning_content` ↔ `reasoning` 双写、缺 `[DONE]` 补齐、收到 `[DONE]` 停读、首包/空闲超时。
-- 用量卡片显示今日剩余额度（只读，不触发广告）。
-- 错误文本、日志与探测输出统一脱敏（Bearer / JWT / token 字段）。
+[![version](https://img.shields.io/badge/version-0.1.11-111111)](CHANGELOG.md)
+[![models](https://img.shields.io/badge/models-32-6ea8fe)](#模型目录)
+[![channel](https://img.shields.io/badge/channel-HTTP-2f81f7)](#通道)
+[![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-> 登录即表示同意 free-pi 的条款。免费版靠展示广告维持，并可能用对话训练模型。
+<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>@baijiu666/magpie-freepi</code> 0.1.11（<code>baijiu666/magpie-FreePI</code>，commit <code>97b8de5</code>，上游已 404） · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
 
-## 插件选项
+</div>
 
-| 选项 | 作用 | 默认 |
-|---|---|---|
-| `ads_keepalive` | 对话前自动领取并上报 free-pi 广告，维持免费额度；关闭后不发任何广告请求 | 开 |
+---
 
-- 关闭广告保活可能让免费额度无法保活，请自行确认账号额度。
-- 选项在 `package.json` 的 `magpie.providers.freepi.options` 与 `auth.options` 同时声明，宿主重读自 `input.magpie.option("freepi", key)`。
+> 非官方插件，与 free-pi / freepi.ai 没有隶属或合作关系。
+> 私人仓库，请勿外传或公开分发。登录即表示同意 free-pi 的条款；免费版靠展示广告维持，并可能用对话训练模型。
+
+把 [magpie](https://usemagpie.ai) 接到 free-pi（freepi.ai）的模型池。`CLIENT_VERSION` 为 **0.6.36**（服务端最低 0.6.28），模型兜底表对齐 2026-12-17 线上目录 32 条。
+
+## 通道
+
+- 入口：free-pi 的 OpenAI 兼容接口，模型目录来自 `/client-version`，用量来自 `/me`。
+- 模型目录：`config` 与 `provider.models` 共用同一份 `/client-version` 目录缓存；登录后跟随线上目录自动更新，目录拉不到时退回随包的 32 条静态表。
+- 流式对话：支持流式与非流式；成功响应经 SSE 安全网——只重写已知回声 `model`、`reasoning_content` ↔ `reasoning` 双写、缺 `[DONE]` 自动补齐、收到 `[DONE]` 立即停读，并有首包与空闲超时。
+- 只读钩子（`loader` / `provider.models` / `usage`）不触发广告。
+- 同账号的广告与对话串行执行并带小幅抖动。
+- 非 2xx 错误保留状态码、`code` / `message` 与 `Retry-After`，只在 JSON 错误体追加中文 `hint`（`error.hint`）和 `x-freepi-error-kind` 头；插件不自动重试、不自动换号。
+- 冷却：收到 402 / 403 / 429 后进入账号级短冷却（402 为 5 分钟、403 为 1 分钟、429 按 `Retry-After`，上限 30 分钟），期间返回 `429 account_cooldown` 与 `Retry-After`。
+- 错误文本、日志与探测输出统一经 `src/redact.mjs` 脱敏（Bearer / JWT / token 字段）。
 
 ## 模型目录
 
-静态兜底表 `MODEL_DEFS`（2026-12-17 线上 `/client-version` 32 条；运行时优先线上目录，默认模型取目录 `default_model`，当前 `particle`）：
+静态兜底表 `MODEL_DEFS` 对应 2026-12-17 线上 `/client-version` 的 32 条；运行时优先线上目录，默认模型取目录的 `default_model`（当前 `particle`）。
 
 | 模型 id | 显示名 | 免费 | 倍率 | 输入 |
 |---|---|---|---|---|
@@ -64,12 +70,49 @@
 | `ultra-ultra-fast-credits` | Ultra Ultra Fast (credits) | 否 | x2.6 | 文本 |
 | `uncensored-1.2` | Uncensored 1.2 · Defense | 否 | x24 | 文本 |
 
-- 上下文 / 输出按 CLI 固定 **200,000 / 32,768**；`reasoning=true`、`toolcall=true`、cost 0。
-  目录若提供 `context_window` / `max_output_tokens` / `reasoning_efforts` 才覆盖；当前目录不提供，故 `capabilities.efforts` 为空数组、不生成 `variants`。
-- 输入模态按 `MODEL_INPUTS` 标 4 个多模态模型（CLI 自己走 vision 工具，所以 CLI 配置写 text-only；Magpie 直接透传图片）。
-- 显示名清理前导装饰符（如 `✨`）与 `· ~Nx usage` 等后缀。
+- 上下文 / 输出统一按 CLI 的保守值 **200,000 / 32,768**；`reasoning=true`、`toolcall=true`、cost 0。目录若提供 `context_window` / `max_output_tokens` / `reasoning_efforts` 才覆盖；当前目录不提供，所以 `capabilities.efforts` 为空数组、不生成 `variants`。
+- 输入模态按 `MODEL_INPUTS` 标出 4 个多模态模型（`deepseek-v4.1-flash`、`glm-5.3-flash`、`kimi-k3.1-pro`、`mimo-v2.6-flash`）；CLI 自己走 vision 工具所以 CLI 配置写 text-only，magpie 直接透传图片。
+- 显示名会清理前导装饰符（如 `✨`）与 `· ~Nx usage` 之类的后缀。
 
-## 文件对照
+## 登录与续期
+
+- GitHub 设备码登录：按提示打开页面并输入设备码完成授权。
+- 也可以直接粘贴已有的 Bearer token。
+- 登录态失效时，错误按上游返回原样透传；插件不做自动登录或换号。
+
+## 额度与选项
+
+用量卡片显示今日剩余额度，读取过程只读，不触发广告。
+
+| 选项 | 作用 | 默认 |
+|---|---|---|
+| `ads_keepalive` | 对话前自动领取并上报 free-pi 广告，用来维持免费额度；关闭后不发任何广告请求 | 开 |
+
+- 关闭广告保活可能让免费额度无法保活，请自行确认账号额度。
+- 选项在 `package.json` 的 `magpie.providers.freepi.options` 与 `auth.options` 同时声明，宿主通过 `input.magpie.option("freepi", key)` 读取。
+- 插件不做签到、邀请或后台定时任务。
+
+## 安装与测试
+
+```bash
+magpie plugin add github:magpie-provider-Zey/magpie-freepi
+```
+
+仓库是私有的，本机 git 需要具备对应 GitHub 授权，例如先执行 `gh auth login`。作为 magpie 插件加载后，在供应商列表里选择 **free-pi**，按提示登录即可。
+
+在插件根目录运行：
+
+```bash
+npm test                 # node --test（tests/unit + tests/contract，离线）
+npm run check            # 形状 / 选项 / 文档事实 / 无本机路径 / 无真 JWT
+npm run doctor           # 只读体检：登录态、CLIENT_VERSION vs min/latest、目录条数、广告状态
+node scripts/doctor.mjs --accounts <accounts.json>
+FREEPI_TOKEN=... npm run probe   # 真机探测（会发一次广告与 chat）
+```
+
+CI（`.github/workflows/test.yml`）在 push / PR 时跑语法检查、`npm test`、`npm run check` 与离线 doctor；真机脚本不进 CI。
+
+## 目录结构
 
 ```text
 index.mjs                 插件钩子装配（config / auth / provider）
@@ -92,43 +135,19 @@ scripts/doctor.mjs        只读体检（登录态、版本、目录、广告状
 scripts/probe-live.mjs    真机探测（会发广告与 chat）
 tests/unit/               单元测试
 tests/contract/           钩子与 relay 契约测试
-tests/fixtures/           共用夹具（token / JSON / SSE 样本）
 tests/live/               真机脚本说明（不进 CI）
+docs/protocol.md          协议证据
 ```
-
-## 安装与使用
-
-```bash
-magpie plugin add github:baijiu666/magpie-FreePI   # 上游仓库 2026-12-17 为 404；本机走补丁集重放
-```
-
-作为 magpie 插件加载后，在供应商列表里选择 **free-pi**，按提示登录即可。本机补丁重放见
-`E:\Claude\.code\magpie-runtime\plugin-patches\magpie-freepi\reapply.ps1`（插件包外台账）。
-
-## 自检与测试
-
-在插件根目录运行：
-
-```bash
-npm test                 # node --test（tests/unit + tests/contract，离线）
-npm run check            # 形状 / 选项 / 文档事实 / 无本机路径 / 无真 JWT
-npm run doctor           # 只读体检：登录态、CLIENT_VERSION vs min/latest、目录条数、广告状态
-node scripts/doctor.mjs --accounts <accounts.json>
-FREEPI_TOKEN=... npm run probe   # 真机探测（会发一次广告与 chat）
-```
-
-CI（`.github/workflows/test.yml`）在 push / PR 跑语法检查、`npm test`、`npm run check` 与离线 doctor；真机脚本不进 CI。
 
 ## 已知限制
 
-- 非官方插件，与 free-pi / freepi.ai 无从属关系；上游协议与目录随时可能变化。
-- 上游仓库 404，无法 `magpie plugin update`；升级/重装后需用补丁集重放本地修改。
+- 上游仓库 2026-12-17 起为 404，无法从上游同步；升级或重装需用本地补丁集重放本地修改，补丁集放在插件包之外。
 - 上游流式样本尚未在真机抓取：SSE 安全网按 OpenAI 兼容 SSE 规格实现（`[DONE]`、`reasoning_content` / `reasoning`），未知 `model` 值一律透传，不掩饰真实换模型。
-- 每模型上下文 / 输出当前统一用 CLI 保守值 200,000 / 32,768；官网标称值（如 1M）未采用，目录也未提供 efforts，故不生成 `variants`。
-- 402/403/429 冷却为账号级短冷却（402 5 分钟、403 1 分钟、429 按 `Retry-After` 上限 30 分钟）；模型级 403 不冷却，但连续失败可能让整号短暂等待。
+- 每模型上下文 / 输出当前统一用 CLI 保守值 200,000 / 32,768；官网标称值（如 1M）未采用，目录也未提供 efforts，所以不生成 `variants`。
+- 402 / 403 / 429 冷却为账号级短冷却（402 5 分钟、403 1 分钟、429 按 `Retry-After` 上限 30 分钟）；模型级 403 不冷却，但连续失败可能让整号短暂等待。
 - 0.6.36 下广告保活与真机流式长连接只在离线 mock 覆盖，真实上游行为未验证；`deepseek-v4.1-flash` 实际后端版本需另跑指纹确认。
 - 关闭 `ads_keepalive` 后插件不发任何广告请求，免费额度可能无法保活。
 
 ## 许可与来源
 
-MIT，见 [LICENSE](LICENSE)；上游来源与本地修改见 [NOTICE.md](NOTICE.md)，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+MIT，见 [LICENSE](LICENSE)；上游来源与本地修改见 [NOTICE.md](NOTICE.md) / [PROVENANCE.md](PROVENANCE.md)，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
