@@ -162,6 +162,7 @@ test("provider.models 无登录时返回静态兜底目录", async () => {
   assert.equal(Object.keys(models).length, MODEL_DEFS.length)
   assert.equal(models["deepseek-v4.1-flash-1214"].free, true)
   assert.equal(models["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
+  assert.equal(models["deepseek-v4.1-flash-1214"].tag, "免费无限")
   assert.deepEqual(models["deepseek-v4.1-flash-1214"].limit, { context: 200000, output: 32768 })
 })
 
@@ -184,6 +185,9 @@ test("provider.models 有登录时使用 /client-version 的动态目录", async
   assert.equal(models["deepseek-v4.1-flash-1214"].free, true)
   assert.equal(models["deepseek-v4.1-flash-1214"].name, "DeepSeek V4.1 Flash 1214")
   assert.equal(models["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
+  assert.equal(models["deepseek-v4.1-flash-1214"].tag, "免费无限")
   assert.equal(models["kimi-k3.1-pro"].rate, "x22")
   assert.equal(models["kimi-k3.1-pro"].name, "Kimi K3.1 Pro")
+  assert.equal(models["kimi-k3.1-pro"].tag, "当前不可用 · 需高级积分")
+  assert.equal("premium" in models["kimi-k3.1-pro"], false, "internal premium flag is not exposed to host")
 })

@@ -6,7 +6,7 @@
 
 ### 免费的模型池也接进来：32 条目录自动同步，看广告保活维持免费额度，流式对话走 OpenAI 兼容 SSE。
 
-[![version](https://img.shields.io/badge/version-0.1.12-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.1.13-111111)](CHANGELOG.md)
 [![models](https://img.shields.io/badge/models-32-6ea8fe)](#模型目录)
 [![channel](https://img.shields.io/badge/channel-HTTP-2f81f7)](#通道)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
@@ -76,6 +76,21 @@
 - 输入模态按 `MODEL_INPUTS` 标出 4 个多模态模型（`deepseek-v4.1-flash-1214`、`glm-5.3-flash`、`kimi-k3.1-pro`、`mimo-v2.6-flash`）；CLI 自己走 vision 工具所以 CLI 配置写 text-only，magpie 直接透传图片。
 - 公开模型 id 与上游 raw id 分开：`deepseek-v4.1-flash-1214` 是 Magpie 显示/路由的 id，`api.id` 仍是上游 `deepseek-v4.1-flash`；请求转发自动把公开 id 映射回 raw id，旧的 `freepi/deepseek-v4.1-flash` 请求仍兼容。
 - 显示名统一清理为规范名（如 `GLM-5.3-Flash`、`Kimi K3.1 Pro`、`Amazon Ergo 1.0`、`DeepSeek V4.1 Flash 1017 Ultrafast`），所有显示名的字母数字都包含对应公开 id，Magpie UI 不再在名称旁打印 raw id；`Kimi K3.1 Pro` 仍走 premium credits（x15）。
+
+### 模型可用性标签
+
+模型列表每一行都带可用性标签，`provider.models` 会读只读 `/me`（60 秒缓存，不触发广告或对话）来判断当前账号：
+
+| 标签 | 含义 |
+|---|---|
+| `免费无限` | Free Unlimited 模型，不扣积分，始终可用 |
+| `可用 · 扣积分 xN` | 今日还有积分，按倍率扣积分 |
+| `今日不可用 · 积分不足` | 今日剩余积分为 0，付费模型不可用 |
+| `需积分 xN` | 未登录或额度未知，需积分模型按倍率扣积分 |
+| `需高级积分` | premium credits 模型，需要高级积分 |
+| `当前不可用 · 需高级积分` | 当前账号（young）不能使用该 premium credits 模型 |
+
+列表顺序按可用性排列：免费无限 → 可用积分（倍率从低到高） → 高级积分 → 当前不可用，方便先选免费和便宜的可用模型。
 - 显示名会清理前导装饰符（如 `✨`）与 `· ~Nx usage` 之类的后缀。
 
 ## 登录与续期

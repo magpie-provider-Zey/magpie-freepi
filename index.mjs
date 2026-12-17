@@ -14,6 +14,7 @@ import { createClient } from "./src/client.mjs"
 import { createAdKeeper } from "./src/ads.mjs"
 import { createUsageReader } from "./src/usage.mjs"
 import { createCatalogReader, createCatalogStore } from "./src/catalog.mjs"
+import { annotateModels, accountStateOfUsage } from "./src/availability.mjs"
 import { createRelay } from "./src/relay.mjs"
 import { CODES, errorResponse } from "./src/errors.mjs"
 import { PLUGIN_OPTIONS, adsKeepaliveEnabled } from "./src/options.mjs"
@@ -52,7 +53,7 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
         npm: SDK,
         api: BASE,
         // Same source as provider.models: last live /client-version snapshot, else static fallback.
-        models: catalogStore.current(),
+        models: annotateModels(catalogStore.current()),
         searches: false,
       }
       cfg.provider[PROVIDER].website ??= PROVIDER_WEBSITE
@@ -151,11 +152,20 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
       id: PROVIDER,
       async models(_fallback, { auth } = {}) {
         // Read-only hook: never trigger ads here.
+        let models = catalogStore.current()
+        let account = {}
         if (auth && tokenOf(auth)) {
-          const models = await catalogReader.read(auth)
-          if (models && Object.keys(models).length > 0) return models
+          try {
+            const live = await catalogReader.read(auth)
+            if (live && Object.keys(live).length > 0) models = live
+          } catch {
+          }
+          try {
+            account = accountStateOfUsage(await usageReader.read(auth))
+          } catch {
+          }
         }
-        return catalogStore.current()
+        return annotateModels(models, account)
       },
     },
   }

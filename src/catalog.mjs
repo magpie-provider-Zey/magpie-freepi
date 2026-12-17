@@ -87,6 +87,7 @@ export function entryFromCatalog(model, { defaultId } = {}) {
   const mappedName = PUBLIC_MODEL_IDS[id]?.name
 
   const free = model?.free === true
+  const premium = /premium\s*credits/iu.test(String(model?.note ?? ""))
   const usage = model?.usage_x === null || model?.usage_x === undefined
     ? ""
     : String(model.usage_x).trim()
@@ -101,6 +102,7 @@ export function entryFromCatalog(model, { defaultId } = {}) {
     name: mappedName ?? catalogName(model),
     free,
     rate: free || !usage ? undefined : `x${usage}`,
+    ...(premium ? { premium: true } : {}),
     default: publicId === publicModelIdOf(defaultId),
     ...(context ? { context } : {}),
     ...(output ? { output } : {}),

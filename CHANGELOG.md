@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.13 本地打磨 r6 — 2026-12-17（未发布）
+
+模型列表按当前账号标注可用性并排序，让用户直接看出哪些模型能用、哪些不能用：
+
+- 新增 `src/availability.mjs`：`accountStateOfUsage` 从 `/me` 额度窗口取 tier 与今日剩余积分；
+  `availabilityOf` / `annotateModels` 给每个模型加 `tag` 并排序，不修改目录 store。
+  标签：`免费无限`、`可用 · 扣积分 xN`、`今日不可用 · 积分不足`、`需积分 xN`、`需高级积分`、
+  `当前不可用 · 需高级积分`。
+- `src/provider.mjs` 给目录里 `note` 含 `premium credits` 的模型（`Kimi K3.1 Pro`）打内部 `premium` 标志；
+  `annotateModels` 输出时去掉该内部字段，只留宿主认识的 `tag`。
+- `index.mjs`：静态 `config.models` 带无账号标签；`provider.models` 登录后读只读 `/me`（60 秒缓存，不发广告/对话）
+  并返回按可用性排序的标签；未登录或读取失败回退未知标签。
+- 排序：免费无限 → 可用/未知积分（倍率从低到高）→ 高级积分 → 当前不可用（倍率从低到高）。
+- 测试：新增 `tests/unit/availability.test.mjs`（5 个），更新挂载/目录来源测试，离线测试 142 → 147 个全部通过；
+  `scripts/check.mjs` 增加每个模型必须有 `tag` 的检查。
+- 文档：README 增加模型可用性标签表，AGENTS / NOTICE / PROVENANCE / `docs/protocol.md` 同步，版本 0.1.13。
+- 已验证：仓库离线测试 147/147、`node scripts/check.mjs` 通过；已装插件同步重载，宿主缓存 32 个模型均带标签、
+  顺序符合分组，3426 `/v1/models` 返回正常；补丁集与 reapply 校验通过。
+- 未验证：桌面 UI 目检未重测；young 账号 Kimi 的真实 403 仅在旧记录与单测中体现，未再发真实付费请求。
+
 ## 0.1.12 本地打磨 r5 — 2026-12-17（未发布）
 
 公开模型 id 与上游 raw id 分离：free-pi 的 `DeepSeek V4.1 Flash 1214` 在 Magpie 里改为公开 id

@@ -82,6 +82,8 @@ test("entryFromCatalog: uses catalog provided context/output/efforts; otherwise 
   assert.deepEqual(plain.limit, { context: CLI_CONTEXT_WINDOW, output: CLI_MAX_OUTPUT })
   assert.deepEqual(plain.capabilities.efforts, [])
   assert.equal("variants" in plain, false)
+  const premium = entryFromCatalog({ id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro", free: false, usage_x: "22", note: "premium credits" })
+  assert.equal(premium.premium, true)
   assert.equal(entryFromCatalog({ id: "x", unavailable: true }), null)
 })
 
