@@ -1,12 +1,53 @@
-import { modelEntry } from "./provider.mjs"
+import { CLIENT_VERSION, modelEntry, modelsForConfig } from "./provider.mjs"
 import { tokenOf } from "./auth.mjs"
 import { messageOfBody } from "./errors.mjs"
+import { redactText } from "./redact.mjs"
 
 const CATALOG_TTL_MS = 10 * 60_000
 const CATALOG_FAILURE_TTL_MS = 30_000
 
+function versionParts(value) {
+  const raw = String(value ?? "").trim()
+  if (!/^\d+(?:\.\d+)*$/u.test(raw)) return null
+  return raw.split(".").map((part) => Number(part))
+}
+
+function compareVersions(left, right) {
+  const a = versionParts(left)
+  const b = versionParts(right)
+  if (!a || !b) return null
+  const length = Math.max(a.length, b.length)
+  for (let i = 0; i < length; i += 1) {
+    const x = a[i] ?? 0
+    const y = b[i] ?? 0
+    if (x !== y) return x < y ? -1 : 1
+  }
+  return 0
+}
+
+export function checkClientVersion(catalog, current = CLIENT_VERSION) {
+  const min = catalog?.min === null || catalog?.min === undefined ? "" : String(catalog.min).trim()
+  const latest = catalog?.latest === null || catalog?.latest === undefined ? "" : String(catalog.latest).trim()
+  const belowMin = min ? compareVersions(current, min) === -1 : false
+  const behindLatest = latest ? compareVersions(current, latest) === -1 : false
+  const lagging = belowMin || behindLatest
+  const message = lagging
+    ? `free-pi 客户端版本落后：当前发送 x-client-version ${current}，/client-version 要求 min=${min || "?"} latest=${latest || "?"}；请更新 src/provider.mjs 的 CLIENT_VERSION（只告警，不改请求头）`
+    : ""
+  return {
+    current: String(current ?? ""),
+    min,
+    latest,
+    belowMin,
+    behindLatest,
+    lagging,
+    message,
+  }
+}
+
 function cleanName(value) {
   return String(value ?? "")
+    .replace(/^[\s​-‍︎️\p{Extended_Pictographic}\p{So}\p{Sk}\p{Cf}]+/u, "")
     .replace(/\s*·\s*🔥?\s*Free Unlimited: limited time\s*$/iu, "")
     .replace(/\s*·\s*daily limit(?:\s*·\s*~\d+(?:\.\d+)?x usage)?\s*$/iu, "")
     .replace(/\s*·\s*~\d+(?:\.\d+)?x usage\s*$/iu, "")
@@ -23,6 +64,22 @@ export function catalogName(model) {
   return parts.filter(Boolean).join(" · ")
 }
 
+function positiveNumber(value) {
+  if (value === null || value === undefined || value === "") return undefined
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? Math.round(number) : undefined
+}
+
+function stringList(value) {
+  if (!Array.isArray(value)) return undefined
+  const out = []
+  for (const item of value) {
+    const text = String(item ?? "").trim()
+    if (text && !out.includes(text)) out.push(text)
+  }
+  return out
+}
+
 export function entryFromCatalog(model, { defaultId } = {}) {
   const id = String(model?.id ?? "").trim()
   if (!id || model?.unavailable === true) return null
@@ -31,6 +88,11 @@ export function entryFromCatalog(model, { defaultId } = {}) {
   const usage = model?.usage_x === null || model?.usage_x === undefined
     ? ""
     : String(model.usage_x).trim()
+  // Only consume per-model capability fields when the catalog actually provides them;
+  // otherwise modelEntry falls back to the documented CLI defaults and no invented efforts.
+  const context = positiveNumber(model?.context_window ?? model?.context_length ?? model?.context ?? model?.limit?.context)
+  const output = positiveNumber(model?.max_output_tokens ?? model?.max_tokens ?? model?.output ?? model?.limit?.output)
+  const efforts = stringList(model?.reasoning_efforts ?? model?.efforts ?? model?.capabilities?.efforts)
 
   return modelEntry({
     id,
@@ -38,6 +100,9 @@ export function entryFromCatalog(model, { defaultId } = {}) {
     free,
     rate: free || !usage ? undefined : `x${usage}`,
     default: id === defaultId,
+    ...(context ? { context } : {}),
+    ...(output ? { output } : {}),
+    ...(efforts ? { efforts } : {}),
   })
 }
 
@@ -45,7 +110,17 @@ export function modelsFromCatalog(catalog, { defaultId } = {}) {
   const out = {}
   const list = Array.isArray(catalog?.models) ? catalog.models : []
   const firstMain = list.find((m) => m?.section !== "defense" && m?.unavailable !== true)
-  const chosenDefault = defaultId ?? (firstMain?.id ? String(firstMain.id) : "")
+  let chosenDefault = ""
+  for (const candidate of [defaultId, catalog?.default_model]) {
+    const id = String(candidate ?? "").trim()
+    if (!id) continue
+    const hit = list.find((m) => String(m?.id ?? "").trim() === id && m?.unavailable !== true)
+    if (hit) {
+      chosenDefault = String(hit.id)
+      break
+    }
+  }
+  if (!chosenDefault && firstMain?.id) chosenDefault = String(firstMain.id)
   for (const model of list) {
     const entry = entryFromCatalog(model, { defaultId: chosenDefault })
     if (entry) out[entry.id] = entry
@@ -53,13 +128,56 @@ export function modelsFromCatalog(catalog, { defaultId } = {}) {
   return out
 }
 
-export function createCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtlMs = CATALOG_FAILURE_TTL_MS, now = () => Date.now() } = {}) {
+/** Shared per-plugin catalog snapshot: config (no token) and provider.models read the same source. */
+export function createCatalogStore({ fallback = modelsForConfig } = {}) {
+  let snapshot = null
+  return {
+    remember(models) {
+      if (!models || typeof models !== "object") return
+      if (Object.keys(models).length === 0) return
+      snapshot = models
+    },
+    current() {
+      return snapshot ?? fallback()
+    },
+    snapshot() {
+      return snapshot
+    },
+    clear() {
+      snapshot = null
+    },
+  }
+}
+
+export function createCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtlMs = CATALOG_FAILURE_TTL_MS, now = () => Date.now(), logger, store } = {}) {
   if (!client) throw new Error("createCatalogReader 需要 client")
 
   const cache = new Map()
   const inflight = new Map()
   const failures = new Map()
   const MAX_ENTRIES = 64
+  let versionState = null
+  let lastVersionWarnKey = ""
+
+  function emitWarning(message) {
+    try {
+      if (typeof logger === "function") logger(message)
+      else console.warn(message)
+    } catch {
+    }
+  }
+
+  // /client-version 带 min/latest：CLIENT_VERSION 落后时只告警，不改请求头。
+  function noteVersion(catalog) {
+    const status = checkClientVersion(catalog)
+    if (!status.min && !status.latest) return
+    versionState = { ...status, checkedAt: now() }
+    if (!status.lagging) return
+    const key = `${status.current}|${status.min}|${status.latest}`
+    if (key === lastVersionWarnKey) return
+    lastVersionWarnKey = key
+    emitWarning(status.message)
+  }
 
   function prune() {
     while (cache.size > MAX_ENTRIES) {
@@ -80,7 +198,7 @@ export function createCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtl
     const task = (async () => {
       const res = await client.clientVersion(token)
       if (res.status !== 200 || !res.data) {
-        const message = messageOfBody(res.data)
+        const message = redactText(messageOfBody(res.data))
         throw new Error(`/client-version HTTP ${res.status}${message ? ` · ${message.slice(0, 120)}` : ""}`)
       }
       return res.data
@@ -92,16 +210,18 @@ export function createCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtl
   async function refresh(token, key, defaultId) {
     try {
       const catalog = await fetchCatalog(token)
+      noteVersion(catalog)
       const models = modelsFromCatalog(catalog, { defaultId })
       if (Object.keys(models).length === 0) return cache.get(key)?.models ?? null
       cache.set(key, { at: now(), models })
+      store?.remember?.(models)
       failures.delete(key)
       prune()
       return models
     } catch (error) {
       failures.set(key, {
         at: now(),
-        message: String(error?.message ?? error ?? "").slice(0, 120),
+        message: redactText(String(error?.message ?? error ?? "")).slice(0, 120),
       })
       prune()
       return cache.get(key)?.models ?? null
@@ -127,5 +247,5 @@ export function createCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtl
     return refresh(token, key, defaultId)
   }
 
-  return { read }
+  return { read, versionStatus: () => versionState }
 }

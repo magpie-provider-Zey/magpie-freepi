@@ -11,8 +11,8 @@ import {
   startDeviceFlow,
   tokenOf,
   uidOf,
-} from "../src/auth.mjs"
-import { makeToken } from "./helpers.mjs"
+} from "../../src/auth.mjs"
+import { makeToken } from "../fixtures/helpers.mjs"
 
 const TOKEN = makeToken({ sub: "225b3da0-718e-4c8b-8c6f-7bb276db403b", iat: 1_760_000_000, exp: 1_767_760_000 })
 
@@ -93,6 +93,19 @@ test("completeLogin 对 401 抛 sessionExpired，对网络错误抛 upstreamUnav
   await assert.rejects(
     () => completeLogin(TOKEN, { client: { me: async () => { throw new Error("ECONNRESET") } } }),
     (error) => error.code === "upstream_unavailable" && error.status === 503,
+  )
+})
+
+test("completeLogin network error redacts token-like text", async () => {
+  await assert.rejects(
+    () => completeLogin(TOKEN, {
+      client: {
+        async me() {
+          throw new Error("Bearer supersecret123456 refused")
+        },
+      },
+    }),
+    (error) => error.code === "upstream_unavailable" && !error.message.includes("supersecret123456") && /\[REDACTED\]/u.test(error.message),
   )
 })
 

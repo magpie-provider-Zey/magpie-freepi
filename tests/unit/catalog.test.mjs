@@ -3,27 +3,29 @@ import assert from "node:assert/strict"
 
 import {
   CLI_CONTEXT_WINDOW,
+  CLIENT_VERSION,
   CLI_MAX_OUTPUT,
   MODEL_DEFS,
   MODEL_INPUTS,
   modelsForConfig,
   modelsForProvider,
   stripModelPrefix,
-} from "../src/provider.mjs"
-import { catalogName, createCatalogReader, entryFromCatalog, modelsFromCatalog } from "../src/catalog.mjs"
+} from "../../src/provider.mjs"
+import { catalogName, checkClientVersion, createCatalogReader, entryFromCatalog, modelsFromCatalog } from "../../src/catalog.mjs"
 
-const FREE_IDS = ["deepseek-v4.1-flash", "deepseek-v4-flash", "glm-5.3-flash", "particle"]
+const FREE_IDS = ["deepseek-v4.1-flash", "glm-5.3-flash", "particle"]
 
-test("静态兜底表与 /client-version 的可用模型一致（28 条）", () => {
+test("静态兜底表与 /client-version 的可用模型一致（2026-12-17 线上 32 条）", () => {
   const config = modelsForConfig()
   const provider = modelsForProvider()
-  assert.equal(MODEL_DEFS.length, 28)
+  assert.equal(MODEL_DEFS.length, 32)
   assert.equal(Object.keys(config).length, MODEL_DEFS.length)
   assert.deepEqual(Object.keys(provider).sort(), Object.keys(config).sort())
   assert.equal(new Set(MODEL_DEFS.map((d) => d.id)).size, MODEL_DEFS.length, "id 不能重复")
+  assert.equal("deepseek-v4-flash" in provider, false, "已下线的 deepseek-v4-flash 不能留在静态表")
 })
 
-test("free 只给官方 Free Unlimited 的 4 个，其余带 usage_x 倍率", () => {
+test("free 只给官方 Free Unlimited 的 3 个，其余带 usage_x 倍率", () => {
   const models = modelsForProvider()
   for (const id of FREE_IDS) {
     assert.equal(models[id].free, true, `${id} 应免费`)
@@ -59,26 +61,35 @@ test("多模态只给实测/站点确认的 4 个模型", () => {
   assert.deepEqual(providerModels["glm-5.3-flash"].modalities.input, ["text", "image", "video"])
   assert.deepEqual(providerModels["kimi-k3.1-pro"].modalities.input, ["text", "image", "video"])
   assert.deepEqual(providerModels["mimo-v2.6-flash"].modalities.input, ["text", "image", "video"])
-  for (const id of ["deepseek-v4-flash", "particle", "deepseek-v4-pro", "solar-pro-4", "uncensored-1.2"]) {
+  for (const id of ["particle", "deepseek-v4-pro", "solar-pro-4", "uncensored-1.2"]) {
     assert.deepEqual(providerModels[id].modalities.input, ["text"], id)
     assert.equal(providerModels[id].capabilities.input.image, false, id)
   }
 })
 
-test("默认模型与倍率抽查", () => {
+test("默认模型与倍率抽查（2026-12-17 线上目录）", () => {
   const providerModels = modelsForProvider()
   assert.equal(providerModels["particle"].default, true)
   assert.equal(providerModels["deepseek-v4.1-flash"].default, undefined)
+  assert.equal(providerModels["deepseek-v4.1-flash"].name, "DeepSeek V4.1 Flash 1214")
   assert.equal(providerModels["hy4-flash"].rate, "x0.2")
-  assert.equal(providerModels["solar-pro-4"].rate, "x1.2")
-  assert.equal(providerModels["mimo-v2.6-flash"].rate, "x0.8")
-  assert.equal(providerModels["qwen3.5-35b-darkbloom"].rate, "x2.1")
+  assert.equal(providerModels["solar-pro-4"].rate, "x0.9")
+  assert.equal(providerModels["mimo-v2.6-flash"].rate, "x0.6")
+  assert.equal(providerModels["qwen3.5-35b-darkbloom"].rate, "x1.6")
   assert.equal(providerModels["deepseek-v4-pro"].rate, "x5.9")
-  assert.equal(providerModels["kimi-k3.1-pro"].rate, "x22")
+  assert.equal(providerModels["kimi-k3.1-pro"].rate, "x15")
   assert.match(providerModels["kimi-k3.1-pro"].name, /premium credits/u)
   assert.match(providerModels["abliterated-large-v2"].name, /Defense/u)
-  assert.equal(providerModels["abliterated-large-v2"].rate, "x60")
-  assert.equal(providerModels["deepseek-v4.1-flash-1017-ultrafast"].rate, "x1.6")
+  assert.equal(providerModels["abliterated-large-v2"].rate, "x73")
+  assert.equal(providerModels["deepseek-v4.1-flash-1017-ultrafast"].rate, "x2.2")
+  assert.equal(providerModels["amazon-ergo-1.0"].rate, "x4.3")
+  assert.equal(providerModels["glm-5.4"].rate, "x9.2")
+  assert.equal(providerModels["gpt-6.3-astra"].rate, "x51")
+  assert.equal(providerModels["qwen4-35b-a3b"].rate, "x0.3")
+  assert.equal(providerModels["ultra-ultra-fast-credits"].rate, "x2.6")
+  assert.equal(providerModels["gemini-4-neon"].rate, "x19")
+  assert.equal(providerModels["gemini-4-carbon"].rate, "x13")
+  assert.equal(providerModels["gemini-4-hydrogen"].rate, "x9.6")
 })
 
 test("目录条目：free/usage_x/section/note/unavailable 的映射", () => {
@@ -165,6 +176,61 @@ test("createCatalogReader：缓存、stale 回退、失败负缓存、并发合�
   const callsAfterEmptyFailure = calls
   assert.equal(await empty.read({ access: "other" }), null)
   assert.equal(calls, callsAfterEmptyFailure)
+
+  // /client-version 的 min/latest 版本校验：落后时告警一次，不改请求头（CLIENT_VERSION 仍为 0.6.36）。
+  const versionWarnings = []
+  const versionClient = {
+    async clientVersion() {
+      return {
+        status: 200,
+        data: {
+          min: "0.6.40",
+          latest: "0.6.41",
+          models: [{ id: "particle", display_name: "Particle-1", free: true }],
+        },
+      }
+    },
+  }
+  const versionReader = createCatalogReader({ client: versionClient, logger: (message) => versionWarnings.push(message) })
+  const versionModels = await versionReader.read({ access: "tok-version-lag" })
+  assert.equal(Object.keys(versionModels).length, 1)
+  assert.equal(versionWarnings.length, 1)
+  assert.match(versionWarnings[0], /0\.6\.36/u)
+  assert.match(versionWarnings[0], /0\.6\.40/u)
+  assert.match(versionWarnings[0], /0\.6\.41/u)
+  const versionStatus = versionReader.versionStatus()
+  assert.equal(versionStatus.current, CLIENT_VERSION)
+  assert.equal(versionStatus.current, "0.6.36", "请求头版本常量不能被 catalog 改掉")
+  assert.equal(versionStatus.belowMin, true)
+  assert.equal(versionStatus.behindLatest, true)
+  assert.equal(versionStatus.lagging, true)
+
+  const behindOnly = checkClientVersion({ min: "0.6.28", latest: "0.6.40" })
+  assert.equal(behindOnly.belowMin, false)
+  assert.equal(behindOnly.behindLatest, true)
+  assert.equal(behindOnly.lagging, true)
+
+  const okWarnings = []
+  const okReader = createCatalogReader({
+    client: {
+      async clientVersion() {
+        return {
+          status: 200,
+          data: {
+            min: "0.6.28",
+            latest: "0.6.36",
+            models: [{ id: "particle", display_name: "Particle-1", free: true }],
+          },
+        }
+      },
+    },
+    logger: (message) => okWarnings.push(message),
+  })
+  await okReader.read({ access: "tok-version-ok" })
+  assert.equal(okWarnings.length, 0)
+  assert.equal(okReader.versionStatus().lagging, false)
+  assert.equal(okReader.versionStatus().belowMin, false)
+  assert.equal(okReader.versionStatus().behindLatest, false)
 })
 
 test("stripModelPrefix 去掉 magpie 的 provider 前缀", () => {

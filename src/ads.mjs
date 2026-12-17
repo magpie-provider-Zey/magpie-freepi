@@ -1,5 +1,7 @@
 import { sessionIdOf, tokenOf } from "./auth.mjs"
 import { newTurnId } from "./ids.mjs"
+import { createPacingGate } from "./pacing.mjs"
+import { redactText } from "./redact.mjs"
 
 const IMP_TIMEOUT_MS = 3_000
 const INLINE_EVERY = 5
@@ -39,8 +41,26 @@ function blankSlot() {
   return { ok: false, error: "", at: 0, source: "", running: null }
 }
 
-export function createAdKeeper({ client, fetchImpl = globalThis.fetch, now = () => Date.now(), logger } = {}) {
+export function createAdKeeper({
+  client,
+  fetchImpl = globalThis.fetch,
+  now = () => Date.now(),
+  logger,
+  pacing,
+  sleepImpl,
+  random,
+  minIntervalMs,
+  jitterMs,
+} = {}) {
   if (!client) throw new Error("createAdKeeper 需要 client")
+
+  const gate = pacing ?? createPacingGate({
+    now,
+    ...(minIntervalMs !== undefined ? { minIntervalMs } : {}),
+    ...(jitterMs !== undefined ? { jitterMs } : {}),
+    ...(sleepImpl ? { sleep: sleepImpl } : {}),
+    ...(random ? { random } : {}),
+  })
 
   const accounts = new Map()
   function pruneAccounts() {
@@ -74,6 +94,8 @@ export function createAdKeeper({ client, fetchImpl = globalThis.fetch, now = () 
         lastFingerprintAt: 0,
         banner: blankSlot(),
         inline: blankSlot(),
+        adChain: Promise.resolve(),
+        pending: Promise.resolve(),
       }
       accounts.set(token, rec)
     }
@@ -94,24 +116,35 @@ export function createAdKeeper({ client, fetchImpl = globalThis.fetch, now = () 
     }
   }
 
+  // Serialize whole ad flows per account (next + impression) so two slots never overlap.
+  function enqueue(rec, task) {
+    const run = rec.adChain.then(task, task)
+    rec.adChain = run.then(() => {}, () => {})
+    return run
+  }
+
   async function runSlot(rec, slot, { turnId } = {}) {
     if (!rec) return null
     const state = rec[slot]
     if (state.running) return state.running
 
     const id = turnId || rec.turnId || newTurnId(now)
-    state.running = (async () => {
+    state.running = enqueue(rec, async () => {
+      try {
+        await gate.acquire(rec.token)
+      } catch {
+      }
       let next
       try {
         next = await client.adsNext(rec.token, rec.session, slot, { turnId: id })
       } catch (error) {
         state.ok = false
-        state.error = `next ${slot}: ${error?.message ?? error}`.slice(0, 200)
+        state.error = redactText(`next ${slot}: ${error?.message ?? error}`).slice(0, 200)
         return statusOf(state)
       }
       if (next.status !== 200 || !next.data?.ad_id) {
         state.ok = false
-        state.error = `next ${slot}: HTTP ${next.status}${codeOf(next)}`.slice(0, 200)
+        state.error = redactText(`next ${slot}: HTTP ${next.status}${codeOf(next)}`).slice(0, 200)
         return statusOf(state)
       }
 
@@ -121,12 +154,12 @@ export function createAdKeeper({ client, fetchImpl = globalThis.fetch, now = () 
         const imp = await client.adsImpression(rec.token, rec.session, ad, { impFired })
         if (imp.status !== 200) {
           state.ok = false
-          state.error = `impression ${slot}: HTTP ${imp.status}${codeOf(imp)}`.slice(0, 200)
+          state.error = redactText(`impression ${slot}: HTTP ${imp.status}${codeOf(imp)}`).slice(0, 200)
           return statusOf(state)
         }
       } catch (error) {
         state.ok = false
-        state.error = `impression ${slot}: ${error?.message ?? error}`.slice(0, 200)
+        state.error = redactText(`impression ${slot}: ${error?.message ?? error}`).slice(0, 200)
         return statusOf(state)
       }
 
@@ -135,11 +168,11 @@ export function createAdKeeper({ client, fetchImpl = globalThis.fetch, now = () 
       state.at = now()
       state.source = String(ad.source ?? "")
       try {
-        logger?.(`free-pi ${slot} 广告已上报${state.source === "gravity" ? "（Gravity）" : ""}`)
+        logger?.(redactText(`free-pi ${slot} 广告已上报${state.source === "gravity" ? "（Gravity）" : ""}`))
       } catch {
       }
       return statusOf(state)
-    })().finally(() => {
+    }).finally(() => {
       state.running = null
     })
 
@@ -172,14 +205,14 @@ export function createAdKeeper({ client, fetchImpl = globalThis.fetch, now = () 
     rec.lastFingerprintAt = at
 
     const banner = runSlot(rec, "banner", { turnId: rec.turnId })
-    banner.catch(() => {})
+    let work = banner
     if (rec.turns % INLINE_EVERY === 0) {
-      banner.then(() => {
-        if (rec.banner.source !== "gravity") {
-          runSlot(rec, "inline", { turnId: rec.turnId }).catch(() => {})
-        }
-      }).catch(() => {})
+      work = banner.then(() => {
+        if (rec.banner.source !== "gravity") return runSlot(rec, "inline", { turnId: rec.turnId })
+        return null
+      }).catch(() => null)
     }
+    rec.pending = Promise.resolve(work).catch(() => null)
     return rec.turnId
   }
 
@@ -191,7 +224,8 @@ export function createAdKeeper({ client, fetchImpl = globalThis.fetch, now = () 
       rec.launchedAt = now()
       rec.launchUnused = true
       rec.turnId = newTurnId(now)
-      runSlot(rec, "banner", { turnId: rec.turnId }).catch(() => {})
+      const banner = runSlot(rec, "banner", { turnId: rec.turnId })
+      rec.pending = Promise.resolve(banner).catch(() => null)
     }
     return rec
   }
@@ -201,7 +235,29 @@ export function createAdKeeper({ client, fetchImpl = globalThis.fetch, now = () 
     if (!rec) return null
     rec.launchUnused = false
     rec.turnId ||= newTurnId(now)
-    return runSlot(rec, "banner", { turnId: rec.turnId })
+    const result = runSlot(rec, "banner", { turnId: rec.turnId })
+    rec.pending = Promise.resolve(result).catch(() => null)
+    return result
+  }
+
+  /** Wait until the account's currently scheduled ad work finishes; returns false on timeout. */
+  async function waitForIdle(auth, { timeoutMs = 0 } = {}) {
+    const rec = accounts.get(tokenOf(auth))
+    const pending = rec?.pending
+    if (!pending) return true
+    const done = pending.then(() => true, () => true)
+    if (!(Number.isFinite(timeoutMs) && timeoutMs > 0)) return done
+    let timer
+    try {
+      return await Promise.race([
+        done,
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(false), timeoutMs)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   function turnIdFor(auth) {
@@ -220,5 +276,5 @@ export function createAdKeeper({ client, fetchImpl = globalThis.fetch, now = () 
     return register(auth)?.session || sessionIdOf(auth)
   }
 
-  return { kick, noteUserTurn, force, turnIdFor, statusFor, sessionFor, accounts }
+  return { kick, noteUserTurn, force, turnIdFor, statusFor, sessionFor, waitForIdle, accounts, pacing: gate }
 }

@@ -46,7 +46,7 @@ if (registry) {
   if (!registry.summary?.zh || !registry.summary?.en) fail("registry-entry.json 缺 summary.zh / summary.en")
 }
 
-for (const file of ["README.md", "ERROR-CODES.md", "CHANGELOG.md", "LICENSE"]) {
+for (const file of ["README.md", "ERROR-CODES.md", "CHANGELOG.md", "LICENSE", "NOTICE.md", "AGENTS.md", "docs/protocol.md"]) {
   if (!fs.existsSync(path.join(ROOT, file))) fail(`缺 ${file}`)
 }
 
@@ -110,8 +110,37 @@ if (!plugin) {
     if (!Array.isArray(model.modalities?.input) || !Array.isArray(model.modalities?.output)) {
       fail(`模型 ${id} 的 modalities 不全`)
     }
+    if (!Array.isArray(model.capabilities?.efforts)) fail(`模型 ${id} 的 capabilities.efforts 必须是数组`)
+  }
+  if (!Array.isArray(plugin.auth?.options) || plugin.auth.options.length === 0) {
+    fail("auth.options 缺插件选项声明")
   }
 }
+
+const optionsModule = await import(pathToFileURL(path.join(ROOT, "src/options.mjs")).href)
+const declaredOptions = pkg?.magpie?.providers?.freepi?.options
+if (!Array.isArray(declaredOptions) || declaredOptions.length === 0) {
+  fail("package.json 缺 magpie.providers.freepi.options")
+} else {
+  for (const option of optionsModule.PLUGIN_OPTIONS) {
+    const found = declaredOptions.find((item) => item?.key === option.key)
+    if (!found) fail(`package.json 缺选项 ${option.key}`)
+    else if ((found.default === true) !== (option.default === true)) fail(`选项 ${option.key} 的默认值与声明不一致`)
+  }
+}
+
+const providerModule = await import(pathToFileURL(path.join(ROOT, "src/provider.mjs")).href)
+const protocolDoc = fs.existsSync(path.join(ROOT, "docs/protocol.md")) ? fs.readFileSync(path.join(ROOT, "docs/protocol.md"), "utf8") : ""
+if (!protocolDoc.includes(providerModule.CLIENT_VERSION)) {
+  fail(`docs/protocol.md 未写当前 CLIENT_VERSION ${providerModule.CLIENT_VERSION}`)
+}
+if (!protocolDoc.includes(`${providerModule.MODEL_DEFS.length} 个`)) {
+  fail(`docs/protocol.md 未写当前模型数 ${providerModule.MODEL_DEFS.length} 个`)
+}
+const readmeDoc = fs.existsSync(path.join(ROOT, "README.md")) ? fs.readFileSync(path.join(ROOT, "README.md"), "utf8") : ""
+if (!readmeDoc.includes("ads_keepalive")) fail("README.md 缺 ads_keepalive 选项说明")
+const changelogDoc = fs.existsSync(path.join(ROOT, "CHANGELOG.md")) ? fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8") : ""
+if (!changelogDoc.includes("未验证")) fail("CHANGELOG.md 缺「未验证」说明")
 
 if (problems.length) {
   console.error(`✗ ${problems.length} 项不合规：`)

@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { buildUsage, toIso } from "../src/usage.mjs"
+import { buildUsage, toIso } from "../../src/usage.mjs"
 
 const ME = {
   user_id: "uuid-1234",

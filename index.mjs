@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs"
-import { createRequire } from "node:module"
 
 import {
   BASE,
@@ -8,30 +7,34 @@ import {
   PROVIDER,
   PROVIDER_NAME,
   SDK,
-  modelsForConfig,
   modelsForProvider,
 } from "./src/provider.mjs"
 import { completeLogin, startDeviceFlow, tokenOf } from "./src/auth.mjs"
 import { createClient } from "./src/client.mjs"
 import { createAdKeeper } from "./src/ads.mjs"
 import { createUsageReader } from "./src/usage.mjs"
-import { createCatalogReader } from "./src/catalog.mjs"
+import { createCatalogReader, createCatalogStore } from "./src/catalog.mjs"
 import { createRelay } from "./src/relay.mjs"
 import { CODES, errorResponse } from "./src/errors.mjs"
-
-const VERSION = createRequire(import.meta.url)("./package.json").version
+import { PLUGIN_OPTIONS, adsKeepaliveEnabled } from "./src/options.mjs"
+import { createPacingGate } from "./src/pacing.mjs"
+import { redactText } from "./src/redact.mjs"
 
 function errorText(error) {
-  return String(error?.message ?? error ?? "登录失败")
+  return redactText(String(error?.message ?? error ?? "登录失败"))
 }
 
-export const FreePiPlugin = async (_ctx = {}, options = {}) => {
+export const FreePiPlugin = async (ctx = {}, options = {}) => {
   const fetchImpl = typeof options?.fetch === "function" ? options.fetch : globalThis.fetch
   const client = createClient({ fetchImpl })
-  const adKeeper = createAdKeeper({ client, fetchImpl, logger: options?.logger })
-  const usageReader = createUsageReader({ client, adKeeper })
-  const catalogReader = createCatalogReader({ client })
-  const complete = (token) => completeLogin(token, { client, adKeeper })
+  const pacing = createPacingGate()
+  const adKeeper = createAdKeeper({ client, fetchImpl, logger: options?.logger, pacing })
+  const usageReader = createUsageReader({ client })
+  const catalogStore = createCatalogStore()
+  const catalogReader = createCatalogReader({ client, logger: options?.logger, store: catalogStore })
+  const adsEnabled = () => adsKeepaliveEnabled(ctx, options)
+  // Login is not a read-only hook: only it kicks the launch banner, and only when ads_keepalive is on.
+  const complete = (token) => completeLogin(token, { client, adKeeper: adsEnabled() ? adKeeper : null })
   const loginCallback = (loadToken) => async (_value, { signal } = {}) => {
     try {
       return await complete(await loadToken(signal))
@@ -48,7 +51,8 @@ export const FreePiPlugin = async (_ctx = {}, options = {}) => {
         name: PROVIDER_NAME,
         npm: SDK,
         api: BASE,
-        models: modelsForConfig(),
+        // Same source as provider.models: last live /client-version snapshot, else static fallback.
+        models: catalogStore.current(),
         searches: false,
       }
       cfg.provider[PROVIDER].website ??= PROVIDER_WEBSITE
@@ -58,6 +62,7 @@ export const FreePiPlugin = async (_ctx = {}, options = {}) => {
       provider: PROVIDER,
       icon: ICON,
       maxConcurrency: 1,
+      options: PLUGIN_OPTIONS,
 
       methods: [
         {
@@ -117,7 +122,6 @@ export const FreePiPlugin = async (_ctx = {}, options = {}) => {
         const loaderBase = {
           baseURL: BASE,
           apiKey: "",
-          headers: { "user-agent": `magpie-freepi/${VERSION}` },
         }
         if (!tokenOf(auth)) {
           return {
@@ -125,11 +129,10 @@ export const FreePiPlugin = async (_ctx = {}, options = {}) => {
             fetch: async () => errorResponse(401, CODES.signInRequired, "还没有登录 free-pi"),
           }
         }
-        adKeeper.kick(auth)
-
+        // Read-only hook: never trigger ads here. Per-turn ads are driven by the relay.
         return {
           ...loaderBase,
-          fetch: createRelay({ getAuth, client, adKeeper, catalogReader }),
+          fetch: createRelay({ getAuth, client, adKeeper, catalogReader, catalogStore, pacing, adsEnabled }),
         }
       },
 
@@ -147,12 +150,12 @@ export const FreePiPlugin = async (_ctx = {}, options = {}) => {
     provider: {
       id: PROVIDER,
       async models(_fallback, { auth } = {}) {
+        // Read-only hook: never trigger ads here.
         if (auth && tokenOf(auth)) {
-          adKeeper.kick(auth)
           const models = await catalogReader.read(auth)
           if (models && Object.keys(models).length > 0) return models
         }
-        return modelsForProvider()
+        return catalogStore.current()
       },
     },
   }

@@ -1,22 +1,50 @@
 # Changelog
 
+## 0.1.11 本地打磨 r2 — 2026-12-17（未发布）
+
+对标 marvis 独立插件与 bohr 私有分支的第二轮打磨：
+
+- 回显与 SSE 安全网：新增 `src/echo-model.mjs` 与 `src/sse.mjs`。成功 JSON/SSE 只重写已知回声 `model`
+  （`deepseek-v4-flash-202605` 假标签、`deepseek/deepseek-v4.1-flash-1214` / `deepseek-v4.1-flash-1214`
+  后端标签、`freepi/<模型>` 等价回声），未知透传；SSE 逐行跨 chunk 保留 LF/CRLF/空行，缺 `[DONE]` 补齐，
+  收到 `[DONE]` 停读并取消上游，`reasoning_content` ↔ `reasoning` 双写，首包 60s / 空闲 300s 超时发 error 帧。
+- 错误分类与提示：`errors.mjs` 新增 `classifyUpstream` 与中文 hint；403/404/409/426/429/5xx 保留状态、`code`/`message`
+  与 `Retry-After`，JSON 错误体追加 `hint`（`error.hint`）和 `x-freepi-error-kind` 头；新增 `src/redact.mjs`
+  用于错误/日志/探测/usage 输出；非法 JSON 只报字符数；修超时双前缀。
+- 请求韧性：新增 `src/pacing.mjs` 同账号节流+抖动闸（广告与 chat 共用，relay 等本轮广告最多 4s）；
+  `src/cooldown.mjs` 402（5 分钟）/ 403（1 分钟）/ 429（按 `Retry-After`，上限 30 分钟）短冷却，冷却期回
+  `429 account_cooldown`；流式改用首包超时（连接 60s + SSE 首包/空闲）替代 600s 总上限，非流式保留 600s。
+- 广告保活安全默认：`package.json` / `auth.options` 新增 `ads_keepalive`（默认开，可关）；只读钩子
+  `loader` / `provider.models` / `usage` 不再触发广告；广告失败不引入定时退避；删除 `client.sessionReset` 死代码。
+- 模型目录同源：`createCatalogStore` 让 `config` 与 `provider.models` 共用目录快照；`default_model` 优先；
+  `cleanName` 清前导装饰符（`✨`）；`modelEntry` 支持目录提供的 context/output/efforts，缺失时保留 CLI 默认且不臆造。
+- 工程验收：测试分层到 `tests/unit` / `tests/contract` / `tests/fixtures` / `tests/live` 并新增回显/SSE/错误/脱敏/
+  冷却/节流/选项/首包超时/共享目录测试；新增 `scripts/doctor.mjs`、`.github/workflows/test.yml`、`NOTICE.md`；
+  README 补模型表/文件对照/已知限制/选项；修正 `docs/protocol.md` 版本与模型数、`AGENTS.md` 版本与测试数；
+  `check.mjs` 增补选项与文档事实校验。
+- 未验证：magpie 宿主未 reload，新代码未在 3425/3426 真机运行；未抓真实 SSE 流样本，SSE 行为只由 fixture/mock 覆盖；
+  上游仓库 404 无法走 `plugin update`；广告与 chat 并发是否真会触发 409/429、0.6.36 下广告保活兼容性、
+  真实流式 `[DONE]`/`reasoning_content` 字段、`deepseek-v4.1-flash` 实际后端版本均未验证。
+
 ## 0.1.11 — 2026-12-16
 
 - `magpie.name` 按官方名称改为 `free-pi`，与单 provider `providers.freepi.name` 一致；插件包名与安装方式不变。
 - 验证：`node scripts/check.mjs` 通过；`node --test` 67 项通过；skill check 通过。
+- 未验证：上游仓库 404 无法走 npm/发布流；0.6.36 真机 chat/广告是本地补丁前序探针的旁证，不是 0.1.11 发布记录。
 
 ## 0.1.10 — 2026-12-01
 
 - 额度卡片去掉伪造的 0% 进度条与「广告保活」状态窗口：上限未知时只显示余额钱包，
   额度字段全缺时不画窗口。广告保活仍在后台运行。
+- 未验证：本版只改额度卡片，未留下真机卡片复测记录。
 
 ## 0.1.9 — 2026-11-22
 
 - 修正 CLI 0.6.23 的最大输出：`MAX_OUTPUT_TOKENS` 是 **32768**，不是 8192（context 仍 200000）。
 - 静态兜底目录刷新到 2026-11-22 的 28 个可用模型（新增 Gemini 4 Carbon/Hydrogen/Neon、
   GPT-6.2 Astra、GPT-OSS 20B、Inkling 2 Mini、Ling 3.0/3.1 Flash、Qwen 3.7 Flash、Solar Mini 4）。
-- 426 / `upgrade_required` 映射为 `503 upstream_unavailable`，提示更新插件客户端，不再把裸 426
-  当成模型级错误；`403 consent_required` → 401，`premium_allowance` / `reward_required` → 429。
+- 错误处理以「非 2xx 原样透传」为准：426 / `upgrade_required`、`403 consent_required`、
+  `premium_allowance` / `reward_required` 均保留上游状态码、正文与 `Retry-After`；仅 401 在有登录失效证据时加 `X-Magpie-Sign-In: expired`，402 加 `kept`。
 - 广告节奏对齐 CLI 的 launch 复用：session start 的 launch banner 被第一条用户消息复用
   （60 分钟内），不再重复取；宿主重试同一 body 也复用 turnId，不重复计 turn。
 - 登录不再 await 广告；设备码 consent 与打开 GitHub 页并行，登录返回更快。
@@ -26,6 +54,7 @@
   `url/internal`、重复的 `detailOf`、`runSlot` / `fetchCatalog` / 冗余 `register` 导出；
   会话名、错误体解析、登录 callback、turnId 生成各收成一处。
 - 测试 66 个。
+- 未验证：本版真机广告/chat 记录未随仓库保存，仅有离线测试结论。
 
 ## 0.1.8 — 2026-11-18
 
@@ -37,6 +66,7 @@
   `mimo-v2.6-flash` x0.8、`qwen3.5-35b-darkbloom` x2.1、`qwen3.6-plus-uncensored` x37、
   `deepseek-v4.1-flash-1017-ultrafast` x1.6 / 600tps。
 - 测试 59 个。
+- 未验证：0.6.23 真机响应未随仓库保存。
 
 ## 0.1.7 — 2026-11-12
 
@@ -47,12 +77,14 @@
 - `kimi-k3.1-pro` 在 `young` 账号上会 403 `model_requires_credits`；插件把它映射成
   429 `rate_limited`，让 Magpie 自动换一个 `established` 账号（实测 established 可跑）。
 - 测试 59 个。
+- 未验证：多模态实测仅文字记载，无本机原始日志。
 
 ## 0.1.6 — 2026-11-12
 
 - 去掉设备码登录里的条款 prompt（用量卡片上那块「同意并继续/不同意」）。
   条款移到 README「登录与条款」；登录时仍按 CLI 自动 `POST /auth/consent`（4）。
 - 测试 57 个。
+- 未验证：设备码条款流程未记录复测。
 
 ## 0.1.5 — 2026-11-12
 
@@ -61,6 +93,7 @@
   inline，banner 为 Gravity 时跳过 inline。插件改为同样的 turn 驱动，删掉 150s
   定时器和定时退避；tool 续轮沿用同一 turn id，不重复刷广告。
 - 测试 58 个（广告测试按 turn 重写）。
+- 未验证：turn 节奏按 CLI 逆向实现，未附真机广告日志。
 
 ## 0.1.4 — 2026-11-12
 
@@ -75,11 +108,13 @@
   不再带多余的 `x-client-*`；`/session/reset` 只带 authorization（与
   `/close-other-session` 一致）。
 - 测试 60 个。
+- 未验证：清理后未留真机回归记录。
 
 ## 0.1.3 — 2026-11-12
 
 - 去掉 `auth.checkin` 钩子：free-pi 没有每日签到，免费额度靠后台广告保活。
   之前返回 `inactive` 仍会让宿主在用量里画「立即签到」，现在整块入口消失。
+- 未验证：无签到为界面/协议推断，未附上游签到接口探针记录。
 
 ## 0.1.2 — 2026-11-12
 
@@ -99,6 +134,7 @@
 - **设备码登录**：先弹出条款同意（consent_version=4），设备码 session 建立后
   调 `POST /auth/consent`，再轮询 `/auth/token`，与 CLI 顺序一致。
 - 测试 60 个。
+- 未验证：CLI 0.6.19 逆向细节未附原始摘录。
 
 ## 0.1.1 — 2026-11-12
 
@@ -110,6 +146,7 @@
   Defense 系列与 Ultrafast 版不编 `limit`，保守标 text-only、不声明工具。
 - `particle` 的工具调用 2026-11-12 实测通过，转为 `toolcall: true`。
 - 测试 56 个（新增完整模型表的免费/倍率/模态/规格断言）。
+- 未验证：模型规格来自站点页面，未逐项实测。
 
 ## 0.1.0 — 2026-11-12
 
@@ -128,3 +165,4 @@
   全部 `free: true`；图片与工具调用能力按 2026-11-12 真机实测标注。
 - **无 refresh**：上游 token 是 90 天 JWT，没有续期端点；过期后重新登录。
 - **测试**：52 个单元测试覆盖登录、广告调度、重试分支、额度窗口与入口装配。
+- 未验证：首版真机测试记录未随仓库保存。

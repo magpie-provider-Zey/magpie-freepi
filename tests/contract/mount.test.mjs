@@ -1,9 +1,9 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import * as pluginModule from "../index.mjs"
-import { MODEL_DEFS } from "../src/provider.mjs"
-import { json, makeToken, sse } from "./helpers.mjs"
+import * as pluginModule from "../../index.mjs"
+import { CLIENT_VERSION, MODEL_DEFS } from "../../src/provider.mjs"
+import { json, makeToken, sse } from "../fixtures/helpers.mjs"
 
 const TOKEN = makeToken({ sub: "uuid-mount" })
 
@@ -84,7 +84,7 @@ test("loader 返回 baseURL / fetch，并给上游带 Bearer token", async () =>
   assert.equal(chatCall.init.headers.get("authorization"), `Bearer ${TOKEN}`)
   assert.equal(chatCall.init.headers.get("accept"), "text/event-stream")
   assert.match(chatCall.init.headers.get("x-session-id"), /^magpie-/u)
-  assert.equal(chatCall.init.headers.get("x-client-version"), "0.6.23")
+  assert.equal(chatCall.init.headers.get("x-client-version"), CLIENT_VERSION)
   assert.match(chatCall.init.headers.get("x-turn-id"), /^[0-9a-f-]{36}$/u)
   assert.equal(chatCall.init.headers.get("x-ad-context"), "none")
 })

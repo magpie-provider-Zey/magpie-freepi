@@ -5,6 +5,7 @@ import { normalizeToken } from "../src/auth.mjs"
 import { createClient } from "../src/client.mjs"
 import { createAdKeeper } from "../src/ads.mjs"
 import { CLIENT_VERSION } from "../src/provider.mjs"
+import { redactText } from "../src/redact.mjs"
 
 function argOf(name) {
   const index = process.argv.indexOf(name)
@@ -33,13 +34,13 @@ if (!token) {
   console.error("缺 token：设 FREEPI_TOKEN，或传 --token / --accounts <accounts.json | plugin-auth.json>")
   process.exit(2)
 }
-console.log(`token: ${token.slice(0, 12)}…（${token.length} 字符）`)
+console.log(`token: <hidden>（${token.length} 字符）`)
 
 const client = createClient()
 
 const meResponse = await client.me(token)
 if (meResponse.status !== 200) {
-  console.error(`/me 失败：HTTP ${meResponse.status} ${meResponse.text.slice(0, 200)}`)
+  console.error(`/me 失败：HTTP ${meResponse.status} ${redactText(meResponse.text).slice(0, 200)}`)
   process.exit(1)
 }
 const profile = meResponse.data ?? {}
@@ -49,7 +50,7 @@ console.log(`/me 200  handle=${profile.handle ?? "?"} tier=${profile.tier ?? "?"
 const keeper = createAdKeeper({ client })
 const auth = { access: token, uid: profile.user_id }
 const adResult = await keeper.force(auth)
-console.log(`ads ${adResult?.ok ? "ok" : "FAILED"}${adResult?.error ? `：${ads.error}` : ""}`)
+console.log(`ads ${adResult?.ok ? "ok" : "FAILED"}${adResult?.error ? `：${redactText(adResult.error)}` : ""}`)
 
 const chatResponse = await client.chat({
   token,
@@ -76,8 +77,8 @@ try {
   model = payload?.model ?? ""
 } catch {
 }
-console.log(`chat ${chatResponse.status} model=${model || "?"} content=${JSON.stringify(content)}`)
-if (chatResponse.status !== 200) console.log(text.slice(0, 400))
+console.log(`chat ${chatResponse.status} model=${redactText(model) || "?"} content=${JSON.stringify(redactText(content))}`)
+if (chatResponse.status !== 200) console.log(redactText(text).slice(0, 400))
 
 if (chatResponse.status !== 200 || !adResult?.ok) process.exit(1)
 console.log("✓ 真机自检通过")

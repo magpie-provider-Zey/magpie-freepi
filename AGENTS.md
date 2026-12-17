@@ -6,8 +6,9 @@
 ## 命令
 
 ```bash
-npm test          # 66 个单元测试
-npm run check     # 入口唯一函数 / 模型能力布尔值 / 无本机路径
+npm test          # 138 个离线测试（tests/unit + tests/contract）
+npm run check     # 形状 / 选项 / 文档事实 / 无本机路径检查
+npm run doctor    # 只读体检（登录态 / 版本 / 目录 / 广告状态，不发广告或对话）
 npm run probe     # 真机探测（花少量额度）
 # FREEPI_TOKEN=... node scripts/probe-live.mjs
 # node scripts/probe-live.mjs --accounts <accounts.json | plugin-auth.json>
@@ -15,51 +16,67 @@ npm run probe     # 真机探测（花少量额度）
 
 ## 六条不能改坏的规则
 
-1. **广告按 CLI 的 turn 节奏**：session start 取一条 `banner` +
+1. **广告按 CLI 的 turn 节奏，且受 `ads_keepalive` 开关控制**：session start 取一条 `banner` +
    `/ads/impression`；启动后的第一条用户消息复用这条 launch banner（60 分钟内），
    之后每个新用户消息取一条 `banner`；每 5 个用户轮次再取一条 `inline`；banner 是
-   Gravity 时跳过 inline。没有 150s 定时器，也没有定时退避 —— 全部在 `src/ads.mjs`。
+   Gravity 时跳过 inline。只读钩子（`loader` / `provider.models` / `usage`）**不触发广告**；
+   广告与 chat 共用同账号节流闸（最小间隔 + 小抖动）并串行，relay 发 chat 前等待本轮广告。
+   没有 150s 定时器，也没有定时退避 —— 全部在 `src/ads.mjs` / `src/pacing.mjs`。
 2. **`maxConcurrency: 1`**：服务端同一账号只允许 1 个并发请求。多账号是 magpie 的事，
-   不要把插件改成内部账号池 —— 那样会绕过 magpie 的额度路由。
+   不要把插件改成内部账号池 —— 那样会绕过 magpie 的额度路由。402/403/429 后本地短冷却，
+   冷却期回 `429 account_cooldown` + `Retry-After`（模型级 403 不冷却）。
 3. **非 2xx 原样透传**：
-   - 上游状态码、正文、必要头（含 `Retry-After`）不改写、不重试；
+   - 上游状态码、`code`/`message`、必要头（含 `Retry-After`）不改写、不重试；
+   - 仅在 JSON 错误体上追加中文 `hint`（`error.hint` 同步）与 ASCII 头 `x-freepi-error-kind`；
    - `401` 仅在正文/业务码有登录失效证据时加 `X-Magpie-Sign-In: expired`，裸 401 不加头；
    - `402` 加 `X-Magpie-Sign-In: kept`，保留上游状态与正文。
-4. **成功的流式 Response 不读 body**：`src/relay.mjs` 在 `status === 200` 时直接返回，
-   读 SSE 会把流读干。只有非 200 才读文本拿 code/message。
+4. **成功的流式 Response 不整段缓冲**：`src/relay.mjs` 在 200 时交给 `src/echo-model.mjs` /
+   `src/sse.mjs` 做逐行 SSE 安全网（只重写已知回声 `model`、`reasoning_content` ↔ `reasoning`
+   双写、缺 `[DONE]` 补齐、收到 `[DONE]` 停读并取消上游、首包/空闲超时）；其余成功响应原样返回。
+   禁止把整段 SSE 读干再返回。
 5. **没有 refresh 端点**：token 是 90 天 JWT。不要伪造续期；过期后 401 即可。
 6. **模型表来自官方 CLI 的 `/client-version`**：`src/catalog.mjs` 调
    `GET /client-version`，按 `free` / `usage_x` / `section` / `note` 生成条目，
-   过滤 `unavailable: true`（当前是 2 个 Gemini）。拉不到才回退
-   `src/provider.mjs` 的 `MODEL_DEFS`（28 个可用模型）。上下文/输出/reasoning/工具/成本
-   按 CLI：**context 200000 / output 32768 / reasoning=true / 工具由 agent 提供 / cost 0**。
-   **输入模态不照抄 CLI 的 text**（它走自己的 vision 工具）：`MODEL_INPUTS` 里 4 个模型
-   支持图片/视频/音频，其余 text-only。`free` 只给目录里 `free: true` 的 4 个，其余用
-   `rate: "xN"`；不要自己从倍率反推免费。
+   过滤 `unavailable: true`（当前是 2 个 Gemini）；默认优先目录 `default_model`，缺失时回退
+   第一条非 defense。拉不到才回退 `src/provider.mjs` 的 `MODEL_DEFS`（2026-12-17 线上 **32 个**可用模型）；
+   `config` 与 `provider.models` 共用同一目录 store。上下文/输出/reasoning/工具/成本
+   按 CLI：**context 200000 / output 32768 / reasoning=true / 工具由 agent 提供 / cost 0**；
+   目录提供 `context_window` / `max_output_tokens` / `reasoning_efforts` 时才覆盖，否则
+   `capabilities.efforts` 为空数组、不臆造 `variants`。**输入模态不照抄 CLI 的 text**
+   （它走自己的 vision 工具）：`MODEL_INPUTS` 里 4 个模型支持图片/视频/音频，其余 text-only。
+   `free` 只给目录里 `free: true` 的 3 个，其余用 `rate: "xN"`；显示名清前导装饰符与用量后缀；
+   不要自己从倍率反推免费。
 
 ## 文件
 
 | 文件 | 管什么 |
 |---|---|
 | `index.mjs` | 钩子装配，不放协议细节 |
-| `src/provider.mjs` | 地址、模型事实、图标 |
+| `src/provider.mjs` | 地址、模型事实、图标、回声别名、超时常量 |
 | `src/auth.mjs` | JWT、身份、设备码登录 |
-| `src/client.mjs` | 所有 HTTP 请求的唯一出口与公共请求头 |
-| `src/ads.mjs` | 广告保活调度器（按 token 记账） |
-| `src/catalog.mjs` | `/client-version` 目录拉取、缓存、映射 |
-| `src/relay.mjs` | 对话转发、非 2xx 原样透传、流式透传 |
-| `src/usage.mjs` | `/me` → 额度窗口 |
-| `src/errors.mjs` | 错误码与 OpenAI 形状错误体 |
+| `src/client.mjs` | 所有 HTTP 请求的唯一出口与公共请求头；流式首包超时 |
+| `src/ads.mjs` | 广告保活调度器（按 token 记账、串行、等待空闲） |
+| `src/catalog.mjs` | `/client-version` 目录拉取、缓存、映射、共享目录 store |
+| `src/relay.mjs` | 对话转发、非 2xx 透传 + hint、冷却、流式接入 |
+| `src/echo-model.mjs` | 已知回声 `model` 重写、reasoning 双写 |
+| `src/sse.mjs` | 行级 SSE 安全网（`[DONE]`、首包/空闲超时） |
+| `src/errors.mjs` | 错误码、中文 hint、OpenAI 形状错误体 |
+| `src/redact.mjs` | 错误/日志/探测输出脱敏 |
+| `src/cooldown.mjs` | 402/403/429 账号短冷却 |
+| `src/pacing.mjs` | 同账号请求节流 + 抖动闸 |
+| `src/options.mjs` | `ads_keepalive` 等插件选项声明与读取 |
+| `src/usage.mjs` | `/me` → 额度窗口（只读，不触发广告） |
+| `scripts/doctor.mjs` | 只读体检（登录态 / 版本 / 目录 / 广告状态） |
+| `tests/` | `unit/` 单元、`contract/` 接口契约、`fixtures/` 夹具、`live/` 真机说明 |
 
-## 官方 CLI（free-pi-cli 0.6.23）逆向要点
+## 官方 CLI（free-pi-cli 0.6.36）逆向要点
 
 - 模型目录：`GET /client-version`（Bearer 可选，头 `x-freepi-cost-exp: 1`）→ `models[]`，每项
   `{id, name, display_name, free, usage_x, section?, note?, unavailable?, stats_id?}`；
   CLI 用 `section === "defense"` 把 Defense 拆成第二个 provider。
-- 默认模型：CLI 用 `models[0].id`（当前目录第一条 main 是 `particle`）；插件同样按
-  目录第一条 main 标 `default`，静态兜底也把 `particle` 放第一。
+- 默认模型：优先目录 `default_model`（当前 `particle`）；缺失或指向不可用条目时回退第一条非 defense；静态兜底也把 `particle` 放第一。
 - provider 配置：`baseUrl = api.freepi.ai/v1`，请求头 `x-session-id` +
-  `x-client-version`（0.6.23；服务端最低 0.6.21）、`x-ad-context: none`，模型统一 `contextWindow=200000`、`maxTokens=32768`、
+  `x-client-version`（本机补丁 0.6.36；上游 0.1.11 原树 0.6.23；服务端最低 0.6.28）、`x-ad-context: none`，模型统一 `contextWindow=200000`、`maxTokens=32768`、
   `input=["text"]`、`reasoning=true`、`cost=0`。⚠ 这是 CLI 的 agent 配置；Magpie 直接
   透传图片，所以插件按 `MODEL_INPUTS` 给 4 个模型标了图片/视频/音频。
 - `/model_requires_credits`（young 账号用 Kimi）：上游 403 原样透传，不本地改写。
@@ -82,6 +99,7 @@ npm run probe     # 真机探测（花少量额度）
 
 ## 本机现状
 
+- 版本：本机已装插件为 0.1.11 本地补丁（上游 0.1.11 原树 `CLIENT_VERSION` 0.6.23，本地补丁 0.6.36，服务端最低 0.6.28）；`CLIENT_VERSION` 在 `src/provider.mjs`，补丁台账见 `plugin-patches/magpie-freepi`。
 - 安装方式：`magpie plugin add D:\AI\magpie\magpie-FreePI`（path 安装，改代码后重启 magpie 生效）。
 - provider id：`freepi`；模型前缀：`freepi/<model>`。
 - 已用本机 token 登录，卡片账号 `999AAAXXX`；旧 `freepi-proxy/accounts.json` 已删除。
@@ -97,7 +115,7 @@ POST /auth/token           → { token } / { code: "authorization_pending" }
 GET  /me                   → { handle, tier, allowance_credits, remaining_credits_today, refill_at }
 GET  /ads/next?slot=...    → { ad_id, click_token, ... }
 POST /ads/impression       → { ok: true }
-POST /session/reset        → { released }
+POST /session/reset        → 上游存在，但插件不调用（历史反代逻辑已删除）
 POST /v1/chat/completions  → OpenAI 兼容
 ```
 

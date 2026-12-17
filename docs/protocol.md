@@ -1,11 +1,11 @@
 # free-pi 协议事实
 
-来源：2026-11-12 起对 api.freepi.ai 与 free-pi-cli 0.6.23 的实测与逆向。
+来源：2026-11-12 起对 api.freepi.ai 与 free-pi-cli（0.6.23 起，本机补丁 0.6.36）的实测与逆向。
 
 ## 通道形状
 
 - 上游是 OpenAI 兼容的反代。免费额度靠两个额外动作维持：
-  看广告并上报曝光；同一账号同时只允许一个请求，卡住时 `POST /session/reset`。
+  看广告并上报曝光；同一账号同时只允许一个请求（冲突时上游返回 409/429，插件不调用 `/session/reset`，历史反代逻辑已删除）。
 - 插件把这两件事都放在进程内完成，不再需要 freepi-proxy 的 Python 进程。
 - 上游没有 `/v1/models`（实测 404），模型表必须静态写死，或从
   `GET /client-version` 动态拉。
@@ -20,16 +20,16 @@ GET  /client-version       → 官方 CLI 的模型目录
 POST /auth/consent         → { session_id, consent_version }
 GET  /ads/next?slot=…      → 一条广告
 POST /ads/impression       → 上报曝光（保活的关键一步）
-POST /session/reset        → 释放卡住的并发会话
+POST /session/reset        → 上游存在但插件不调用（历史反代逻辑已删除）
 POST /v1/chat/completions  → OpenAI 兼容对话（流式/非流式）
 ```
 
-- 请求头按 free-pi-cli 0.6.23：`/ads/next` 带 `x-client-version` / `x-client-os` /
+- 请求头按 free-pi-cli：`/ads/next` 带 `x-client-version` / `x-client-os` /
   `x-client-arch` / `x-client-timezone` / `x-client-locale`；chat 的 provider 头
   由 relay 统一加：`x-session-id` / `x-client-version` / `x-ad-context: none` /
-  `x-turn-id`；`/me`、`/auth`、`/session/reset` 只带必要的 authorization。
-- 官方客户端版本：上游 2026-11-18 要求最低 0.6.21，插件用 npm 最新 0.6.23。
-  升级时先改 `CLIENT_VERSION`，再重新跑 `scripts/probe-live.mjs`。
+  `x-turn-id`；`/me`、`/auth` 只带必要的 authorization（`/session/reset` 插件不调用）。
+- 官方客户端版本：服务端当前要求最低 **0.6.28**；本机补丁 `CLIENT_VERSION` 为 **0.6.36**（上游 0.1.11 原树写 0.6.23）。`/client-version` 返回 min/latest，落后时只告警不改请求头。
+  升级时先改 `src/provider.mjs` 的 `CLIENT_VERSION`，再重新跑 `scripts/probe-live.mjs`。
 
 ## 登录
 
@@ -45,7 +45,7 @@ POST /v1/chat/completions  → OpenAI 兼容对话（流式/非流式）
 
 ## 广告保活
 
-free-pi-cli 0.6.23 的真实行为（pi-ads）：
+free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
 
 - session start → 取一条 launch banner 并上报 impression。
 - 启动后的第一条用户消息复用 launch banner（60 分钟内、同一 token），不重复取。
@@ -62,6 +62,10 @@ free-pi-cli 0.6.23 的真实行为（pi-ads）：
 一条消息是 user 时调用 `noteUserTurn`，tool 续轮不重复刷广告。宿主重试同一 body
 时用 60 秒指纹去重，不重复计 turn。
 
+- 广告保活是插件选项 `ads_keepalive`（默认开启，可在 provider 选项里关闭）。关闭后插件不发任何广告请求，免费额度可能无法保活。
+- 只读钩子（`loader`、`provider.models`、`usage`）不触发广告；只有登录成功（launch banner）与用户对话轮次会触发。
+- 广告请求与 chat 共用同账号节流闸（最小间隔 + 小抖动）并串行：relay 会在发 chat 前等待本轮广告（最多 4 秒）。
+
 ## 模型目录
 
 `GET /client-version` 返回：
@@ -71,30 +75,43 @@ free-pi-cli 0.6.23 的真实行为（pi-ads）：
   section?, note?, unavailable?, stats_id? }], fusion, experiments }
 ```
 
-- 这是 free-pi-cli 0.6.23 真正用的目录，不是 freepi.ai/models 的网页表。
-- CLI 的默认是 `models[0]`（第一条非 defense）；目录顺序变了也跟着变。
+- 这是 free-pi-cli 0.6.36 真正用的目录，不是 freepi.ai/models 的网页表。
+- CLI 的默认优先用目录里的 `default_model`（当前 `particle`）；缺失或指向不可用条目时回退 `models[0]`（第一条非 defense）。
 - `unavailable: true` 的模型不列，免得用户选中必报错。
 - 目录一天变不了几次。缓存 10 分钟；失败后 30 秒内直接回兜底。
-- 静态兜底 `MODEL_DEFS` 与 2026-11-22 的可用模型一致（28 个）。
-  `free=true` 只给 Free Unlimited 的 4 个；`rate` 是官方 `usage_x`。
-- provider 配置固定：上下文 200,000、输出 32,768、reasoning=true。
+- 静态兜底 `MODEL_DEFS` 与 2026-12-17 的可用模型一致（**32 个**）。
+  `free=true` 只给 Free Unlimited 的 3 个；`rate` 是官方 `usage_x`。
+- `config` 与 `provider.models` 共用同一个目录 store：读到过线上目录后，config 用进程内最近一次成功快照；重载后首次为空时回退静态表。
+- 能力字段：每模型 `context` / `output` / `efforts` 若目录提供则采用，否则按 CLI 固定 **context 200000 / output 32768** 回退，`capabilities.efforts` 为空数组（目录未提供，不臆造 variants）。
   工具由 agent 统一提供，cost 全 0（真正的成本是 credits）。
 - input 模态不照抄 CLI 的 `["text"]`：CLI 的 agent 走单独的 vision 工具，
   把模型请求固定成 text；magpie 直接透传图片，所以按实测/站点详情页标：
   `deepseek-v4.1-flash` / `glm-5.3-flash` / `kimi-k3.1-pro` / `mimo-v2.6-flash`
   支持图片。
-- `display_name` 可能带 `· Free Unlimited: limited time`、`· ~Nx usage`、
-  `· unavailable` 等后缀。插件清掉后缀，再把 `section` / `note` 拼回名字。
+- `display_name` 可能带前导装饰符（如 `✨`）与 `· Free Unlimited: limited time`、`· ~Nx usage`、
+  `· unavailable` 等后缀。插件清掉前导装饰符和后缀，再把 `section` / `note` 拼回名字。
 - 目录缓存过期后先返回旧表，后台刷新；刷新失败仍用旧表。
 
 ## 对话转发
 
-- 200 的 Response 原样交回。流式 body 一个字都不读，避免把 SSE 读干。
-- 非 2xx 状态码、正文与头（含 `Retry-After`）原样透传，不本地改写、不本地重试。
+- 200 的成功响应：流式走 SSE 安全网，非流式 JSON 仅在已知回声时重写 `model`；其它内容原样。
+  - 已知回声包括：已知假标签（`deepseek-v4-flash-202605`）、已知后端标签（`deepseek/deepseek-v4.1-flash-1214`、
+    `deepseek-v4.1-flash-1214`）、以及 `freepi/<请求模型>` 等价回声；未知 `model` 原样透传，不掩盖真实换模型。
+  - SSE 逐行跨 chunk 保留 LF/CRLF 与空行；`data: [DONE]` 缺失时在 EOF 补齐，收到后立刻停止读取并取消上游；
+    `reasoning_content` 与 `reasoning` 双向补写（空值才补，已有不同值不覆盖）。
+  - 流式不使用 600 秒总超时：连接阶段用首包超时（默认 60 秒），读取阶段用首包/空闲超时（默认 60s / 300s），
+    超时或读流失败会发出 SSE error 帧（`stream_first_chunk_timeout` / `stream_idle_timeout` / `stream_error`）后结束。
+  - 不做整段缓冲，按行实时转换。
+- 非 2xx 状态码、正文与头（含 `Retry-After`）原样透传，不本地改写、不本地重试；仅在 JSON 错误体上追加中文
+  `hint` 字段（同时加 ASCII 响应头 `x-freepi-error-kind`），不改上游 `code`/`message`。
 - 401 仅在正文/业务码有登录失效证据时加 `X-Magpie-Sign-In: expired`；裸 401 不加头。
 - 402 加 `X-Magpie-Sign-In: kept`。
-- 403 / 404 / 426 / 429 / 5xx 原样保留。
-- 只有网络错误做一次有限重试；不支持的端点回 501，不能用 404（会被当成模型不存在而搁置模型）。
+- 403 / 404 / 426 / 429 / 5xx 保留状态与头；403/404/426/429/5xx 按 `errors.mjs` 的 `classifyUpstream` 给出中文 hint。
+- 按账号短冷却：402 冷却 5 分钟、403（通用/风控）1 分钟、429 按 `Retry-After`（缺省 60 秒，上限 30 分钟）；
+  冷却期内在本地回 429 `account_cooldown` + `Retry-After`，不发上游。模型级 403（`model_requires_credits` /
+  `premium_allowance` / `reward_required` / `ads_required` / `consent_required`）不触发账号冷却。
+- 只有网络错误做一次有限重试（600ms + 0–300ms 抖动）；不支持的端点回 501，不能用 404（会被当成模型不存在而搁置模型）。
+- 错误文本、日志与探测输出统一经 `src/redact.mjs` 脱敏（Bearer/JWT/token 字段/key）；非法 JSON 只报字符数，不回显正文。
 
 ## 额度卡片（宿主契约）
 
@@ -123,4 +140,5 @@ free-pi-cli 0.6.23 的真实行为（pi-ads）：
 - 上游 code 可能在顶层 `code`，也可能在 `error.code`。
 - 登录失效才用 401；模型级错误用 404，不拿 401 顶。
 - 超时 / 连不上落 503 / 504（可重试），不落 502（宿主不换号）。
+- 429 `account_cooldown` 是插件本地短冷却；SSE 内错误码是 `stream_first_chunk_timeout` / `stream_idle_timeout` / `stream_error`。
 - 词表与出口见 ERROR-CODES.md。

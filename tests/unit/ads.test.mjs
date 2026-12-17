@@ -1,8 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { createAdKeeper, fireGravityImpression } from "../src/ads.mjs"
-import { makeToken } from "./helpers.mjs"
+import { createAdKeeper, fireGravityImpression } from "../../src/ads.mjs"
+import { makeToken } from "../fixtures/helpers.mjs"
 
 const AUTH_A = { access: makeToken({ sub: "225b3da0-1111-4c8b-8c6f-7bb276db403b" }) }
 const AUTH_B = { access: makeToken({ sub: "718e4c8b-2222-4c8b-8c6f-000000000000" }) }

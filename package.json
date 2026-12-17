@@ -10,6 +10,7 @@
     "src",
     "README.md",
     "AGENTS.md",
+    "NOTICE.md",
     "ERROR-CODES.md",
     "CHANGELOG.md",
     "LICENSE",
@@ -39,7 +40,15 @@
       "freepi": {
         "id": "freepi",
         "name": "free-pi",
-        "website": "https://freepi.ai"
+        "website": "https://freepi.ai",
+        "options": [
+          {
+            "key": "ads_keepalive",
+            "label": "广告保活",
+            "description": "对话前自动领取并上报 free-pi 广告，用来维持免费额度。默认开启；关闭后插件不发任何广告请求，免费额度可能无法保活。",
+            "default": true
+          }
+        ]
       }
     },
     "maxConcurrency": 1
@@ -47,14 +56,15 @@
   "scripts": {
     "test": "node --test",
     "check": "node scripts/check.mjs",
+    "doctor": "node scripts/doctor.mjs",
     "probe": "node scripts/probe-live.mjs"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/baijiu666/magpie-FreePI.git"
+    "url": "git+https://github.com/magpie-provider-Zey/magpie-freepi.git"
   },
-  "homepage": "https://github.com/baijiu666/magpie-FreePI#readme",
+  "homepage": "https://github.com/magpie-provider-Zey/magpie-freepi#readme",
   "bugs": {
-    "url": "https://github.com/baijiu666/magpie-FreePI/issues"
+    "url": "https://github.com/magpie-provider-Zey/magpie-freepi/issues"
   }
 }

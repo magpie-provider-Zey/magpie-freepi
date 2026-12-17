@@ -1,14 +1,37 @@
+import { CLIENT_VERSION } from "./provider.mjs"
+import { redactText } from "./redact.mjs"
+
 export const CODES = Object.freeze({
   signInRequired: "sign_in_required",
   sessionExpired: "session_expired",
   invalidRequest: "invalid_request",
   rateLimited: "rate_limited",
+  accountCooldown: "account_cooldown",
   upstreamUnavailable: "upstream_unavailable",
   upstreamTimeout: "upstream_timeout",
+  streamIdleTimeout: "stream_idle_timeout",
+  streamFirstChunkTimeout: "stream_first_chunk_timeout",
+  streamError: "stream_error",
   clientCanceled: "client_canceled",
   upstreamError: "upstream_error",
   internalError: "internal_error",
   notImplemented: "not_implemented",
+})
+
+export const HINT_TEXTS = Object.freeze({
+  auth_expired: "free-pi 登录态失效或凭据被拒：请重新登录 free-pi。",
+  insufficient_credits: "free-pi 积分或免费额度不足：等待额度刷新，或切换到有积分的账号。",
+  ads_required:
+    "上游要求先看广告保活：如果关闭了广告保活（ads_keepalive），请重新打开，或用官方 CLI 手动看一次广告后再试。",
+  consent_required: "尚未同意 free-pi 条款：请重新登录（设备码登录会自动提交 consent）。",
+  credits_required: "该模型需要积分或特定账号档位（young 账号会 403）：换账号或换模型。",
+  forbidden: "上游拒绝（403）：可能触发风控、内容过滤或账号受限；稍后再试，不要并发重试。",
+  model_unavailable: "模型或接口不存在：请刷新模型列表后重新选择；若目录仍列出该模型，可能上游已下线。",
+  concurrent_session: "同一账号已有会话冲突：宿主可换账号或稍后重试（插件不会自动 reset）。",
+  upgrade_required: `客户端版本过旧：当前插件发送 x-client-version ${CLIENT_VERSION}。请更新插件（src/provider.mjs 的 CLIENT_VERSION）后重试。`,
+  rate_limited: "上游限流或账号被占用：按 Retry-After 等待，或换账号重试。",
+  upstream_error: "上游服务异常（5xx）：可稍后重试或换账号；插件不做本地重试。",
+  bad_request: "上游拒绝了请求参数（400/422）：检查请求体与模型参数。",
 })
 
 export class ApiError extends Error {
@@ -32,8 +55,8 @@ export function messageOfBody(data) {
 
 export function upstreamTextOf(res) {
   const message = messageOfBody(res?.data)
-  if (message) return message
-  return String(res?.text ?? "").trim()
+  if (message) return redactText(message)
+  return redactText(String(res?.text ?? "").trim())
 }
 
 export function detailOf(res, limit = 160) {
@@ -66,19 +89,52 @@ export function signInExpiredEvidence(data, text = "") {
   return SIGN_IN_TEXT.test(message) || SIGN_IN_TEXT.test(String(text ?? ""))
 }
 
+/** Classify a non-2xx upstream response into a stable kind + Chinese hint (never rewrites status/headers). */
+export function classifyUpstream(status, data, text = "") {
+  const code = codeOfBody(data).toLowerCase()
+  const message = messageOfBody(data) || String(text ?? "")
+  const combined = `${code} ${message}`.toLowerCase()
+
+  if (code === "ads_required") return { kind: "ads_required", hint: HINT_TEXTS.ads_required }
+  if (code === "consent_required") return { kind: "consent_required", hint: HINT_TEXTS.consent_required }
+  if (
+    status === 426 ||
+    code === "upgrade_required" ||
+    /below the required minimum|out of date|upgrade required|客户端版本/u.test(combined)
+  ) {
+    return { kind: "upgrade_required", hint: HINT_TEXTS.upgrade_required }
+  }
+  if (code === "model_requires_credits" || code === "premium_allowance" || code === "reward_required") {
+    return { kind: "credits_required", hint: HINT_TEXTS.credits_required }
+  }
+  if (status === 401 || code === "unauthorized" || code === "session_expired") {
+    return { kind: "auth_expired", hint: HINT_TEXTS.auth_expired }
+  }
+  if (status === 402) return { kind: "insufficient_credits", hint: HINT_TEXTS.insufficient_credits }
+  if (status === 403) return { kind: "forbidden", hint: HINT_TEXTS.forbidden }
+  if (status === 404) return { kind: "model_unavailable", hint: HINT_TEXTS.model_unavailable }
+  if (status === 409 || code === "concurrent_session") {
+    return { kind: "concurrent_session", hint: HINT_TEXTS.concurrent_session }
+  }
+  if (status === 429 || code === "concurrent") return { kind: "rate_limited", hint: HINT_TEXTS.rate_limited }
+  if (status >= 500) return { kind: "upstream_error", hint: HINT_TEXTS.upstream_error }
+  if (status === 400 || status === 422) return { kind: "bad_request", hint: HINT_TEXTS.bad_request }
+  return { kind: "", hint: "" }
+}
+
 export function asApiError(error) {
   if (error instanceof ApiError) return error
   const message = error?.message ?? String(error ?? "插件内部错误")
   if (error?.name === "AbortError" || error?.name === "TimeoutError") {
-    return new ApiError(`上游等待超时：${message}`, { status: 504, code: CODES.upstreamTimeout })
+    return new ApiError(`上游等待超时：${redactText(message)}`, { status: 504, code: CODES.upstreamTimeout })
   }
-  return new ApiError(message, { status: 502, code: CODES.internalError })
+  return new ApiError(redactText(message), { status: 502, code: CODES.internalError })
 }
 
 export function errorResponse(status, code, message, headers = {}) {
   const payload = {
     error: {
-      message: String(message ?? ""),
+      message: redactText(String(message ?? "")),
       type: "upstream_error",
       code,
       status,

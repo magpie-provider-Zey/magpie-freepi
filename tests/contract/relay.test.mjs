@@ -1,9 +1,9 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { createRelay } from "../src/relay.mjs"
-import { MODEL_DEFS } from "../src/provider.mjs"
-import { json, sse } from "./helpers.mjs"
+import { createRelay } from "../../src/relay.mjs"
+import { MODEL_DEFS } from "../../src/provider.mjs"
+import { json, sse } from "../fixtures/helpers.mjs"
 
 const CHAT_URL = "https://api.freepi.ai/v1/chat/completions"
 
@@ -73,7 +73,7 @@ test("/models 由插件自己回答，不打上游", async () => {
   assert.equal(client.chatCalls.length, 0)
 })
 
-test("成功的流式响应原样交回（同一个 Response 对象）", async () => {
+test("成功的流式响应经 SSE 安全网：内容保留并补齐缺失的 [DONE]", async () => {
   const upstream = sse('data: {"choices":[]}\n\n')
   const client = clientFrom([upstream])
   const { fetch: relay } = relayFor(client)
@@ -84,7 +84,8 @@ test("成功的流式响应原样交回（同一个 Response 对象）", async (
     stream: true,
   }))
 
-  assert.equal(response, upstream)
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), 'data: {"choices":[]}\n\ndata: [DONE]\n\n')
   assert.equal(client.chatCalls.length, 1)
   assert.equal(client.chatCalls[0].stream, true)
   assert.equal(JSON.parse(client.chatCalls[0].bodyText).model, "deepseek-v4.1-flash")

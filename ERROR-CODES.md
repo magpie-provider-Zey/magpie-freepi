@@ -24,9 +24,13 @@
 | `sign_in_required` | 还没登录就发请求 |
 | `session_expired` | token 被上游 401 拒绝 |
 | `invalid_request` | 请求体不是 JSON、缺 `model` |
-| `rate_limited` | 429 concurrent 重试耗尽、402 额度用尽、ads_required 补刷失败 |
+| `rate_limited` | 保留未使用：当前 402/409/426/429 等非 2xx 原样透传，由宿主处理 |
+| `account_cooldown` | 本地短冷却：402/403/429 后的冷却期内不发上游，回 429 + `Retry-After` |
 | `upstream_unavailable` | 连不上 free-pi（网络错误、5xx 重试后） |
-| `upstream_timeout` | 等待上游超时 |
+| `upstream_timeout` | 等待上游超时（含流式首包超时） |
+| `stream_first_chunk_timeout` | SSE 已 200 后首包超时（SSE error 帧，504） |
+| `stream_idle_timeout` | SSE 已 200 后空闲超时（SSE error 帧，504） |
+| `stream_error` | SSE 已 200 后读流失败（SSE error 帧，502） |
 | `client_canceled` | 客户端中止请求 |
 | `upstream_error` | 其它上游错误（通常直接透传上游 body） |
 | `internal_error` | 插件自身 bug |
@@ -36,20 +40,35 @@
 
 | 上游情况 | 插件出口 | 说明 |
 |---|---|---|
-| `200` | 原样 `Response` | 流式 body 不读，直接交给宿主 |
+| `200` 流式 | SSE 安全网包装 | 逐行透传；只重写已知回声 `model`、reasoning 双写；缺 `[DONE]` 补齐、收到 `[DONE]` 停读；首包/空闲超时 |
+| `200` 非流式 | 原样 `Response`（已知回声时重写 `model`） | 未知模型值不读不重写，保持原对象 |
 | `401` | 原样透传；有登录失效证据时加 `X-Magpie-Sign-In: expired` | 裸 401 不写头 |
-| `402` | 原样透传并加 `X-Magpie-Sign-In: kept` | 保留额度耗尽正文 |
-| `403 / 404 / 409 / 426 / 429` | 原样透传 | 保留上游状态、正文、`Retry-After` |
+| `402` | 原样透传并加 `X-Magpie-Sign-In: kept`；JSON 错误体追加 `hint` | 保留额度耗尽正文；触发 5 分钟账号冷却 |
+| `403 / 404 / 409 / 426 / 429 / 5xx` | 原样透传；JSON 错误体追加 `hint`（`error.hint` 同步），加 `x-freepi-error-kind` | 保留上游状态、`code`/`message`、`Retry-After`；403/429 触发账号短冷却（模型级 403 除外） |
 | `5xx` | 原样透传 | 不改写成 503 |
 | `400`（上游参数错） | 原样透传 | 保留厂商 message |
-| 网络错误 | `503 upstream_unavailable` | 可重试 |
-| `TimeoutError` | `504 upstream_timeout` | 可重试 |
+| 账号冷却中 | `429 account_cooldown` + `Retry-After` | 不发上游 |
+| 网络错误 | `503 upstream_unavailable` | 可重试（600ms + 0–300ms 抖动，一次） |
+| `TimeoutError` | `504 upstream_timeout` | 可重试；消息单前缀「等待 free-pi 超时：…」 |
 | 客户端中止 | `499 client_canceled` | 不重试 |
+
+## 中文 hint
+
+- 403：区分 `ads_required` / `consent_required` / 积分档位（`model_requires_credits`、`premium_allowance`、`reward_required`）与通用风控/内容过滤。
+- 404：模型或接口不存在，提示刷新模型列表。
+- 426 / `upgrade_required`（含 503）：提示客户端版本过旧，需更新 `CLIENT_VERSION`。
+- 429：提示按 `Retry-After` 等待或换账号。
+- 5xx：提示上游异常，可稍后重试或换账号。
+- hint 只新增字段/响应头，不改上游 `code`、`message`、状态码与头。
 
 ## 流式通道
 
-流式请求在 `200` 之后无法再改状态码。本插件**不在插件里读 SSE body**：上游发什么就转什么；
-上游在流中自行发错误帧时，由客户端按 OpenAI 语义处理。这是与 Python 反代一致的行为。
+流式请求在 `200` 之后无法再改状态码。插件按行实时转换 SSE（不整段缓冲）：
+- 保留 LF/CRLF、空行、跨 chunk 半行与未改动的行字节不变；
+- `model` 只重写已知回声（假标签/后端标签/`freepi/` 等价回声），未知透传；
+- `reasoning_content` ↔ `reasoning` 双向补写；
+- 上游 EOF 没发 `[DONE]` 时补 `data: [DONE]`；收到 `[DONE]` 立即取消上游读取；
+- 首包 60s / 空闲 300s 超时或读流失败时，发一条 SSE error 帧（再补 `[DONE]`）后关闭流。
 
 ## 验收清单
 
@@ -57,4 +76,6 @@
 - [ ] 401 只用于登录失效，不用于模型错误
 - [ ] 超时 / 断连落 503 / 504，不落 502
 - [ ] 不支持的端点落 501，不落 404
-- [ ] 流式成功路径返回原始 `Response`
+- [ ] 流式 200 经 SSE 安全网：补 `[DONE]`、停读、首包/空闲超时
+- [ ] 错误/日志/探测输出经 `src/redact.mjs` 脱敏
+- [ ] 403/404/426/429/5xx 保留状态与头并带中文 hint

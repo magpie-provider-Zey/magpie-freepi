@@ -1,5 +1,6 @@
 import { ORIGIN } from "./provider.mjs"
 import { ApiError, CODES, detailOf, upstreamFailure } from "./errors.mjs"
+import { redactText } from "./redact.mjs"
 
 export function tokenOf(auth) {
   return String(auth?.access || auth?.key || "").trim()
@@ -96,7 +97,7 @@ export async function startDeviceFlow({ client }) {
           if (error?.name === "AbortError") throw new ApiError("登录已取消", { status: 499, code: CODES.signInRequired })
           networkErrors += 1
           if (networkErrors >= 3) {
-            throw new ApiError(`轮询登录状态失败：${error?.message ?? error}`, {
+            throw new ApiError(`轮询登录状态失败：${redactText(error?.message ?? error)}`, {
               status: 503,
               code: CODES.upstreamUnavailable,
             })
@@ -138,7 +139,7 @@ export async function completeLogin(raw, { client, adKeeper } = {}) {
   try {
     res = await client.me(token)
   } catch (error) {
-    throw new ApiError(`连接 free-pi 失败：${error?.message ?? error}`, {
+    throw new ApiError(`连接 free-pi 失败：${redactText(error?.message ?? error)}`, {
       status: 503,
       code: CODES.upstreamUnavailable,
     })

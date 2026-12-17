@@ -1,6 +1,7 @@
 import { ME_TTL_MS } from "./provider.mjs"
 import { ApiError, CODES, detailOf, signInExpiredEvidence, upstreamFailure, upstreamTextOf } from "./errors.mjs"
 import { tokenOf } from "./auth.mjs"
+import { redactText } from "./redact.mjs"
 
 function finite(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined
@@ -104,8 +105,7 @@ export function createUsageReader({ client, adKeeper, ttlMs = ME_TTL_MS, now = (
     const token = tokenOf(auth)
     if (!token) return { error: "未登录", windows: [] }
 
-    if (adKeeper) adKeeper.kick(auth)
-
+    // Usage is a read-only hook: never trigger ad requests here.
     const hit = cache.get(token)
     if (hit && now() < hit.until) {
       return buildUsage({ auth, me: hit.me })
@@ -126,7 +126,7 @@ export function createUsageReader({ client, adKeeper, ttlMs = ME_TTL_MS, now = (
         }
       }
       if (hit?.me) return buildUsage({ auth, me: hit.me })
-      return { error: String(error?.message ?? error), windows: [] }
+      return { error: redactText(String(error?.message ?? error)), windows: [] }
     }
   }
 

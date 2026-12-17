@@ -1,4 +1,4 @@
-import { ORIGIN, CLIENT_VERSION, CONSENT_VERSION, REQUEST_TIMEOUT_MS, CHAT_TIMEOUT_MS } from "./provider.mjs"
+import { ORIGIN, CLIENT_VERSION, CONSENT_VERSION, REQUEST_TIMEOUT_MS, CHAT_TIMEOUT_MS, STREAM_FIRST_CHUNK_TIMEOUT_MS } from "./provider.mjs"
 
 function localeDefaults() {
   try {
@@ -25,6 +25,44 @@ function timeoutSignal(ms, signal) {
   if (list.length === 0) return undefined
   if (list.length === 1) return list[0]
   return AbortSignal.any(list)
+}
+
+// First-byte timeout only guards until response headers arrive; once fetch resolves the
+// timer is cleared so a long stream is bounded by the SSE idle timeout instead.
+async function fetchWithHeaderTimeout(fetchImpl, url, init, ms, signal) {
+  if (!(Number.isFinite(ms) && ms > 0)) return fetchImpl(url, { ...init, signal })
+  const controller = new AbortController()
+  let timer = null
+  let timedOut = false
+  const onAbort = () => controller.abort(signal?.reason)
+  if (signal) {
+    if (signal.aborted) onAbort()
+    else signal.addEventListener("abort", onAbort, { once: true })
+  }
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true
+      const error = new Error("等待 free-pi 首包超时")
+      error.name = "TimeoutError"
+      error.code = "upstream_timeout"
+      controller.abort(error)
+      reject(error)
+    }, ms)
+  })
+  try {
+    return await Promise.race([fetchImpl(url, { ...init, signal: controller.signal }), timeoutPromise])
+  } catch (error) {
+    if (timedOut) {
+      const timeoutError = new Error("等待 free-pi 首包超时")
+      timeoutError.name = "TimeoutError"
+      timeoutError.code = "upstream_timeout"
+      throw timeoutError
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener?.("abort", onAbort)
+  }
 }
 
 async function readJson(res) {
@@ -55,6 +93,7 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
     accept,
     appHeaders = true,
     timeout = REQUEST_TIMEOUT_MS,
+    firstByteTimeout = 0,
     signal,
   } = {}) {
     const h = new Headers()
@@ -75,7 +114,11 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
       if (!h.has("content-type")) h.set("content-type", "application/json")
     }
 
-    return fetchImpl(`${ORIGIN}${path}`, {
+    const url = `${ORIGIN}${path}`
+    if (Number.isFinite(firstByteTimeout) && firstByteTimeout > 0) {
+      return fetchWithHeaderTimeout(fetchImpl, url, { method, headers: h, body: payload }, firstByteTimeout, signal)
+    }
+    return fetchImpl(url, {
       method,
       headers: h,
       body: payload,
@@ -147,25 +190,18 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
       }))
     },
 
-    async sessionReset(token, { signal } = {}) {
-      return readJson(await request("/session/reset", {
-        method: "POST",
-        token,
-        appHeaders: false,
-        signal,
-        timeout: 5_000,
-      }))
-    },
-
-    async chat({ token, bodyText, stream, signal, headers, timeout = CHAT_TIMEOUT_MS }) {
+    async chat({ token, bodyText, stream, signal, headers, timeout, firstByteTimeout }) {
+      const streaming = stream === true
       return request("/v1/chat/completions", {
         method: "POST",
         token,
         rawBody: bodyText,
-        accept: stream ? "text/event-stream" : "application/json",
+        accept: streaming ? "text/event-stream" : "application/json",
         headers,
         appHeaders: false,
-        timeout,
+        // Streaming replaces the 600s total cap with a first-byte timeout + SSE idle timeout.
+        timeout: streaming ? 0 : (timeout ?? CHAT_TIMEOUT_MS),
+        firstByteTimeout: streaming ? (firstByteTimeout ?? STREAM_FIRST_CHUNK_TIMEOUT_MS) : 0,
         signal,
       })
     },

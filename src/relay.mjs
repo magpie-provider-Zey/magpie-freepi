@@ -1,7 +1,25 @@
-import { CLIENT_VERSION, PROVIDER, modelsForProvider, stripModelPrefix } from "./provider.mjs"
-import { CODES, asApiError, errorResponse, signInExpiredEvidence } from "./errors.mjs"
+import {
+  AD_WAIT_MAX_MS,
+  CLIENT_VERSION,
+  PROVIDER,
+  STREAM_FIRST_CHUNK_TIMEOUT_MS,
+  STREAM_IDLE_TIMEOUT_MS,
+  modelsForProvider,
+  stripModelPrefix,
+} from "./provider.mjs"
+import {
+  CODES,
+  asApiError,
+  classifyUpstream,
+  codeOfBody,
+  errorResponse,
+  signInExpiredEvidence,
+} from "./errors.mjs"
 import { sessionIdOf, tokenOf } from "./auth.mjs"
 import { newTurnId } from "./ids.mjs"
+import { rewriteServedModelResponse } from "./echo-model.mjs"
+import { createCooldownGate } from "./cooldown.mjs"
+import { createPacingGate } from "./pacing.mjs"
 
 const MODELS_PATH = /\/models\/?$/u
 const CHAT_PATH = /\/chat\/completions\/?$/u
@@ -40,15 +58,28 @@ function bodyFingerprint(text) {
   return `${text.length}:${(hash >>> 0).toString(36)}`
 }
 
-function addSignIn(res, value) {
-  const headers = new Headers(res.headers)
-  headers.set("x-magpie-sign-in", value)
-  return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+function timeoutMessage(err) {
+  const raw = String(err?.message ?? "")
+  const detail = raw.replace(/^(?:上游等待超时|等待 free-pi 超时)\s*[：:]\s*/u, "").trim()
+  return detail ? `等待 free-pi 超时：${detail}` : "等待 free-pi 超时"
 }
 
-async function passThrough(res) {
-  if (res.status === 402) return addSignIn(res, "kept")
-  if (res.status !== 401) return res
+function cooldownResponse(remainingMs) {
+  const seconds = Math.max(1, Math.ceil(remainingMs / 1000))
+  return errorResponse(
+    429,
+    CODES.accountCooldown,
+    `free-pi 账号冷却中：请等待 ${seconds} 秒后再试（上游 402/403/429 后的本地短冷却，期间不发请求）。`,
+    { "retry-after": String(seconds) },
+  )
+}
+
+function shouldDecorate(status, info) {
+  if ([402, 403, 404, 409, 426, 429].includes(status) || status >= 500) return true
+  return ["ads_required", "consent_required", "upgrade_required", "credits_required"].includes(info?.kind)
+}
+
+async function inspectError(res) {
   const text = await res.clone().text().catch(() => "")
   let data = null
   try {
@@ -56,8 +87,55 @@ async function passThrough(res) {
   } catch {
     data = null
   }
-  if (!signInExpiredEvidence(data, text)) return res
-  return addSignIn(res, "expired")
+  return { text, data, ...classifyUpstream(res.status, data, text) }
+}
+
+function decorateError(res, { signIn = "", info }) {
+  const headers = new Headers(res.headers)
+  if (signIn) headers.set("x-magpie-sign-in", signIn)
+  if (info?.kind) headers.set("x-freepi-error-kind", info.kind)
+  if (info?.hint && info.data && typeof info.data === "object" && !Array.isArray(info.data)) {
+    const data = { ...info.data }
+    if (typeof data.hint !== "string" || data.hint === "") data.hint = info.hint
+    if (data.error && typeof data.error === "object" && !Array.isArray(data.error)) {
+      data.error = { ...data.error }
+      if (typeof data.error.hint !== "string" || data.error.hint === "") data.error.hint = info.hint
+    }
+    headers.delete("content-length")
+    headers.delete("content-encoding")
+    return new Response(JSON.stringify(data), { status: res.status, statusText: res.statusText, headers })
+  }
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+}
+
+async function passThrough(res, { cooldownGate, token } = {}) {
+  const status = res.status
+
+  if (status === 401) {
+    const text = await res.clone().text().catch(() => "")
+    let data = null
+    try {
+      data = text ? JSON.parse(text) : null
+    } catch {
+      data = null
+    }
+    if (!signInExpiredEvidence(data, text)) return res
+    const headers = new Headers(res.headers)
+    headers.set("x-magpie-sign-in", "expired")
+    return new Response(res.body, { status, statusText: res.statusText, headers })
+  }
+
+  const info = await inspectError(res)
+  cooldownGate?.noteFailure(token, status, res.headers, { code: codeOfBody(info.data) })
+  const signIn = status === 402 ? "kept" : ""
+
+  if (!shouldDecorate(status, info)) {
+    if (!signIn) return res
+    const headers = new Headers(res.headers)
+    headers.set("x-magpie-sign-in", signIn)
+    return new Response(res.body, { status, statusText: res.statusText, headers })
+  }
+  return decorateError(res, { signIn, info })
 }
 
 export function createRelay({
@@ -65,13 +143,26 @@ export function createRelay({
   client,
   adKeeper,
   catalogReader,
+  catalogStore,
   sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   retryDelayMs = 600,
+  retryJitterMs = 300,
+  random = Math.random,
+  now = () => Date.now(),
+  pacing,
+  cooldownGate,
+  adsEnabled = () => true,
+  adWaitMs = AD_WAIT_MAX_MS,
+  idleTimeoutMs = STREAM_IDLE_TIMEOUT_MS,
+  firstChunkTimeoutMs = STREAM_FIRST_CHUNK_TIMEOUT_MS,
 } = {}) {
   if (typeof getAuth !== "function") throw new Error("createRelay 需要 getAuth")
   if (!client) throw new Error("createRelay 需要 client")
 
-  async function send({ auth, token, bodyText, stream, signal, turnId }) {
+  const gate = pacing ?? createPacingGate({ now, sleep: sleepImpl, random })
+  const cooldown = cooldownGate ?? createCooldownGate({ now })
+
+  async function send({ auth, token, bodyText, stream, signal, turnId, model }) {
     const sessionId = adKeeper?.sessionFor(auth) || sessionIdOf(auth, token)
     const headers = {
       "x-session-id": sessionId,
@@ -81,9 +172,12 @@ export function createRelay({
     }
     let attempts = 0
     while (attempts <= NETWORK_RETRIES) {
+      const cooling = cooldown.remaining(token)
+      if (cooling > 0) return cooldownResponse(cooling)
       attempts += 1
       let res
       try {
+        await gate.acquire(token)
         res = await client.chat({ token, bodyText, stream, signal, headers })
       } catch (error) {
         const err = asApiError(error)
@@ -91,15 +185,27 @@ export function createRelay({
           return errorResponse(499, CODES.clientCanceled, "客户端已取消请求")
         }
         if (err.status === 504) {
-          return errorResponse(504, CODES.upstreamTimeout, `等待 free-pi 超时：${err.message}`)
+          return errorResponse(504, CODES.upstreamTimeout, timeoutMessage(err))
         }
         if (attempts <= NETWORK_RETRIES) {
-          await sleepImpl(retryDelayMs)
+          const jitter = retryJitterMs > 0 ? Math.floor(Math.min(Math.max(random(), 0), 1) * retryJitterMs) : 0
+          await sleepImpl(Math.max(0, retryDelayMs) + jitter)
           continue
         }
         return errorResponse(503, CODES.upstreamUnavailable, `连接 free-pi 失败：${err.message}`)
       }
-      return passThrough(res)
+      if (res.status >= 200 && res.status < 300) {
+        cooldown.noteSuccess(token)
+        if (res.status === 200) {
+          try {
+            return await rewriteServedModelResponse(res, model, stream, { idleTimeoutMs, firstChunkTimeoutMs })
+          } catch (error) {
+            return errorResponse(502, CODES.upstreamError, `处理 free-pi 响应失败：${error?.message ?? error}`)
+          }
+        }
+        return res
+      }
+      return await passThrough(res, { cooldownGate: cooldown, token })
     }
     return errorResponse(503, CODES.upstreamUnavailable, "free-pi 没有返回响应")
   }
@@ -125,7 +231,7 @@ export function createRelay({
 
     if (MODELS_PATH.test(path) && method === "GET") {
       const models = catalogReader ? await catalogReader.read(auth).catch(() => null) : null
-      return modelsResponse(models && Object.keys(models).length > 0 ? models : modelsForProvider())
+      return modelsResponse(models && Object.keys(models).length > 0 ? models : (catalogStore?.current?.() ?? modelsForProvider()))
     }
 
     if (!CHAT_PATH.test(path) || method !== "POST") {
@@ -141,7 +247,7 @@ export function createRelay({
     try {
       body = text ? JSON.parse(text) : {}
     } catch {
-      return errorResponse(400, CODES.invalidRequest, `请求体不是合法 JSON：${String(text).slice(0, 200)}`)
+      return errorResponse(400, CODES.invalidRequest, `请求体不是合法 JSON（共 ${String(text).length} 字符）`)
     }
 
     const rawModel = body?.model
@@ -154,23 +260,33 @@ export function createRelay({
     const stream = body.stream === true
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
 
+    const cooling = cooldown.remaining(token)
+    if (cooling > 0) return cooldownResponse(cooling)
+
     const messages = Array.isArray(body?.messages) ? body.messages : []
     const lastRole = String(messages[messages.length - 1]?.role ?? "")
     const userTurn = messages.length === 0 || lastRole === "user"
 
     let turnId = ""
-    if (adKeeper) {
+    if (adKeeper && adsEnabled()) {
       try {
         turnId = userTurn
           ? await adKeeper.noteUserTurn(auth, { fingerprint: bodyFingerprint(bodyText) })
           : adKeeper.turnIdFor(auth)
       } catch {
       }
+      // Same-account serialization: finish this turn's ad flow before sending chat.
+      if (userTurn && typeof adKeeper.waitForIdle === "function") {
+        try {
+          await adKeeper.waitForIdle(auth, { timeoutMs: adWaitMs })
+        } catch {
+        }
+      }
     }
     if (!turnId) turnId = newTurnId()
 
     try {
-      return await send({ auth, token, bodyText, stream, signal, turnId })
+      return await send({ auth, token, bodyText, stream, signal, turnId, model })
     } catch (error) {
       const err = asApiError(error)
       return errorResponse(err.status || 502, err.code || CODES.upstreamError, err.message)
