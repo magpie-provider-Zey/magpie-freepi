@@ -83,7 +83,8 @@ test("entryFromCatalog: uses catalog provided context/output/efforts; otherwise 
   assert.deepEqual(plain.capabilities.efforts, [])
   assert.equal("variants" in plain, false)
   const premium = entryFromCatalog({ id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro", free: false, usage_x: "22", note: "premium credits" })
-  assert.equal(premium.premium, true)
+  assert.equal(premium.access, "premium_only")
+  assert.equal(entryFromCatalog({ id: "hy4-flash", display_name: "Hy4 Flash", free: false, access: "free", usage_x: "0.2" }).access, "free")
   assert.equal(entryFromCatalog({ id: "x", unavailable: true }), null)
 })
 
@@ -127,34 +128,35 @@ test("config and provider.models share the plugin instance catalog store", async
         latest: "0.6.36",
         default_model: "kimi-k3.1-pro",
         models: [
-          { id: "deepseek-v4.1-flash", display_name: "DeepSeek V4.1 Flash 1214", free: true },
-          { id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro", free: false, usage_x: "15", note: "premium credits" },
-          { id: "qwen4-35b-a3b", display_name: "✨ Qwen 4 35B A3B", free: false, usage_x: "0.3" },
+          { id: "deepseek-v4.1-flash", display_name: "DeepSeek V4.1 Flash 1214", free: true, access: "free_unlimited" },
+          { id: "hy4-flash", display_name: "Hy4 Flash Live", free: false, access: "free", usage_x: "0.2" },
+          { id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro", free: false, access: "premium_only", usage_x: "15", note: "premium credits" },
+          { id: "qwen4-35b-a3b", display_name: "✨ Qwen 4 35B A3B", free: false, access: "premium_only", usage_x: "0.3" },
           { id: "gemini-4-argon", display_name: "Gemini 4 Argon", unavailable: true },
         ],
       })
     }
-    return json({}, 200)
+    return json({ user_id: "uuid-src", handle: "999AAAXXX", tier: "established", premium_credits: 5000 }, 200)
   }
   const plugin = await pluginModule.FreePiPlugin({}, { fetch: fetchImpl })
   const cfgBefore = {}
   await plugin.config(cfgBefore)
-  assert.equal(Object.keys(cfgBefore.provider.freepi.models).length, MODEL_DEFS.length)
+  assert.equal(Object.keys(cfgBefore.provider.freepi.models).length, 9)
 
   const live = await plugin.provider.models(undefined, { auth: { access: TOKEN, uid: "uuid-src" } })
-  assert.deepEqual(Object.keys(live).sort(), ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "qwen4-35b-a3b"])
+  assert.deepEqual(Object.keys(live).sort(), ["deepseek-v4.1-flash-1214", "hy4-flash", "kimi-k3.1-pro", "qwen4-35b-a3b"])
   assert.equal(live["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
   assert.equal(live["kimi-k3.1-pro"].default, true)
   assert.equal(live["qwen4-35b-a3b"].name, "Qwen 4 35B A3B")
 
   const cfgAfter = {}
   await plugin.config(cfgAfter)
-  assert.deepEqual(Object.keys(cfgAfter.provider.freepi.models).sort(), Object.keys(live).sort())
-  assert.equal(cfgAfter.provider.freepi.models["kimi-k3.1-pro"].default, true)
+  assert.deepEqual(Object.keys(cfgAfter.provider.freepi.models).sort(), ["deepseek-v4.1-flash-1214", "hy4-flash"])
+  assert.equal(cfgAfter.provider.freepi.models["hy4-flash"].name, "Hy4 Flash Live")
 
   const loader = await plugin.auth.loader(async () => ({ access: TOKEN, uid: "uuid-src" }))
   const modelsRes = await loader.fetch("https://api.freepi.ai/v1/models", { method: "GET" })
   assert.equal(modelsRes.status, 200)
   const body = await modelsRes.json()
-  assert.deepEqual(body.data.map((m) => m.id).sort(), ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "qwen4-35b-a3b"])
+  assert.deepEqual(body.data.map((m) => m.id).sort(), ["deepseek-v4.1-flash-1214", "hy4-flash", "kimi-k3.1-pro", "qwen4-35b-a3b"])
 })

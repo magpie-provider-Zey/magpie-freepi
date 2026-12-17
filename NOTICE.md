@@ -19,9 +19,9 @@
   `deepseek/deepseek-v4.1-flash-1214`、raw `deepseek-v4.1-flash`）→ 公开 id，`glm5.3flash` → `glm-5.3-flash`，
   未知标签与真实换模型仍透传；显示名统一规范（`GLM-5.3-Flash`、`Kimi K3.1 Pro`、`Amazon Ergo 1.0`、
   `DeepSeek V4.1 Flash 1017 Ultrafast` 等），所有显示名都包含公开 id 字母数字。
-- 模型可用性标签与排序：`src/availability.mjs` 按只读 `/me`（60 秒缓存，不触发广告/对话）的剩余积分与 tier
-  给模型加 `免费无限` / `可用 · 扣积分 xN` / `今日不可用 · 积分不足` / `需积分 xN` / `需高级积分` /
-  `当前不可用 · 需高级积分` 标签，并按免费 → 可用积分（倍率从低到高）→ 高级积分 → 不可用排序。
+- 按账号权限筛选模型：`src/availability.mjs` 按目录 `access`（free_unlimited/free/premium_only）和只读 `/me`
+  （60 秒缓存，不触发广告/对话）的 `premium_credits`/active perks 过滤模型；免费账号只看到 9 个免费模型，
+  有 premium credits 的账号看到全部 32 个；不添加标签，顺序为免费无限 → 免费额度 → premium credits。
 - 新增错误分类中文 hint、文本脱敏、按账号广告/对话节流与 402/403/429 短冷却。
 - 新增 `ads_keepalive` 插件选项、只读钩子不再触发广告、共享目录来源、doctor/CI/测试分层与文档修正；
   仓库改为 `magpie-freepi` 私有包名并移除会发布到公共 npm 的 publish workflow。

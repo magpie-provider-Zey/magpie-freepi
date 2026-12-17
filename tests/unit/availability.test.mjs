@@ -2,101 +2,136 @@ import test from "node:test"
 import assert from "node:assert/strict"
 
 import {
-  AVAILABILITY_TAGS,
-  accountStateOfUsage,
-  annotateModels,
-  availabilityOf,
+  accessOf,
+  filterModelsForAccount,
+  hasPremiumAccess,
+  isModelAvailable,
 } from "../../src/availability.mjs"
 import { modelsForProvider } from "../../src/provider.mjs"
+import { buildAccount } from "../../src/usage.mjs"
 
-test("accountStateOfUsage derives tier and remaining credits from usage output", () => {
-  assert.deepEqual(
-    accountStateOfUsage({ plan: "young", windows: [{ name: "今日额度", amount: 50, limit: 100 }] }),
-    { tier: "young", remaining: 50, known: true },
-  )
-  assert.deepEqual(
-    accountStateOfUsage({ plan: "pro", windows: [{ name: "今日额度", balance: 7 }] }),
-    { tier: "pro", remaining: 7, known: true },
-  )
-  assert.deepEqual(
-    accountStateOfUsage({ windows: [{ name: "今日额度", used: 25, limit: 100 }] }),
-    { tier: "", remaining: 75, known: true },
-  )
-  assert.deepEqual(accountStateOfUsage({ error: "HTTP 503", windows: [] }), { tier: "", remaining: undefined, known: false })
-  assert.deepEqual(accountStateOfUsage(undefined), { tier: "", remaining: undefined, known: false })
+test("buildAccount keeps only safe account permission fields", () => {
+  const account = buildAccount({
+    user_id: "uuid-1",
+    handle: "999AAAXXX",
+    tier: "new",
+    allowance_credits: 4000,
+    remaining_credits_today: 3500,
+    bonus_credits: 200,
+    premium_credits: 5000,
+    premium_bought_credits: 4000,
+    premium_gift_line: "ignored",
+    credit_usd: 1.25,
+    regular_wallet_credits: 300,
+    subscription: { plan_id: "pro", plan_name: "Pro", period_end: "2027-01-01T00:00:00Z", has_portal: true },
+    active_perks: [{ kind: "promo", models: ["gpt-6.3-astra"], ends_at: "2027-01-01T00:00:00Z" }],
+  })
+  assert.equal(account.known, true)
+  assert.equal(account.tier, "new")
+  assert.equal(account.remaining, 3500)
+  assert.equal(account.allowance, 4000)
+  assert.equal(account.bonusCredits, 200)
+  assert.equal(account.premiumCredits, 5000)
+  assert.equal(account.creditUsd, 1.25)
+  assert.equal(account.regularWalletCredits, 300)
+  assert.deepEqual(account.subscription, { planId: "pro", planName: "Pro", periodEnd: "2027-01-01T00:00:00Z" })
+  assert.deepEqual(account.activePerks, [
+    { kind: "promo", models: ["gpt-6.3-astra"], endsAt: "2027-01-01T00:00:00Z" },
+  ])
+  assert.equal("handle" in account, false)
+  assert.equal("buy_url" in account, false)
+  assert.deepEqual(buildAccount(undefined), { known: false })
 })
 
-test("availabilityOf labels free, credit, exhausted and premium models", () => {
-  const free = availabilityOf({ free: true, rate: undefined }, {})
-  assert.equal(free.tag, AVAILABILITY_TAGS.free)
-  assert.equal(free.group, 0)
-  assert.equal(free.usable, true)
-
-  const paidUsable = availabilityOf({ free: false, rate: "x0.3" }, { tier: "young", remaining: 50 })
-  assert.equal(paidUsable.tag, "可用 · 扣积分 x0.3")
-  assert.equal(paidUsable.group, 1)
-  assert.equal(paidUsable.usable, true)
-
-  const paidUnknown = availabilityOf({ free: false, rate: "x0.3" }, {})
-  assert.equal(paidUnknown.tag, "需积分 x0.3")
-  assert.equal(paidUnknown.usable, null)
-
-  const paidExhausted = availabilityOf({ free: false, rate: "x0.3" }, { tier: "young", remaining: 0 })
-  assert.equal(paidExhausted.tag, AVAILABILITY_TAGS.creditsExhausted)
-  assert.equal(paidExhausted.group, 3)
-  assert.equal(paidExhausted.usable, false)
-
-  const premiumLocked = availabilityOf({ free: false, rate: "x15", premium: true }, { tier: "young", remaining: 50 })
-  assert.equal(premiumLocked.tag, AVAILABILITY_TAGS.premiumLocked)
-  assert.equal(premiumLocked.group, 3)
-  assert.equal(premiumLocked.usable, false)
-
-  const premiumOther = availabilityOf({ free: false, rate: "x15", premium: true }, { tier: "pro", remaining: 50 })
-  assert.equal(premiumOther.tag, AVAILABILITY_TAGS.premium)
-  assert.equal(premiumOther.group, 2)
-  assert.equal(premiumOther.usable, true)
+test("accessOf uses catalog access, with conservative fallback", () => {
+  assert.equal(accessOf({ access: "free_unlimited", free: true }), "free_unlimited")
+  assert.equal(accessOf({ access: "free", free: false }), "free")
+  assert.equal(accessOf({ access: "premium_only", free: false }), "premium_only")
+  assert.equal(accessOf({ free: true }), "free_unlimited")
+  assert.equal(accessOf({ free: false }), "premium_only")
 })
 
-test("annotateModels adds tags, puts free first, sorts paid by rate, and does not mutate source", () => {
+test("premium_only is hidden without premium credits and shown with them", () => {
+  const premium = { id: "gpt-6.3-astra", free: false, access: "premium_only" }
+  assert.equal(isModelAvailable(premium, {}), false)
+  assert.equal(isModelAvailable(premium, { premiumCredits: 0 }), false)
+  assert.equal(isModelAvailable(premium, { premiumCredits: 5000 }), true)
+  assert.equal(isModelAvailable(premium, { creditUsd: 0 }), false)
+  assert.equal(isModelAvailable(premium, { creditUsd: 1.5 }), true)
+  assert.equal(isModelAvailable(premium, { subscription: { planId: "pro" } }), true)
+  assert.equal(isModelAvailable(premium, { premiumCredits: 0, subscription: { planId: "pro" } }), false)
+  assert.equal(
+    isModelAvailable(premium, {
+      premiumCredits: 0,
+      now: Date.parse("2026-12-18T00:00:00Z"),
+      activePerks: [{ kind: "promo", models: ["gpt-6.3-astra"], endsAt: "2026-12-19T00:00:00Z" }],
+    }),
+    true,
+  )
+  assert.equal(
+    isModelAvailable(premium, {
+      premiumCredits: 0,
+      now: Date.parse("2026-12-20T00:00:00Z"),
+      activePerks: [{ kind: "promo", models: ["gpt-6.3-astra"], endsAt: "2026-12-19T00:00:00Z" }],
+    }),
+    false,
+  )
+  assert.equal(hasPremiumAccess({ premiumCredits: 0 }, premium), false)
+})
+
+test("filterModelsForAccount hides premium models for a free account and keeps order", () => {
   const source = {
-    premium: { id: "premium", free: false, premium: true, rate: "x15" },
-    expensive: { id: "expensive", free: false, rate: "x5.9" },
-    freeB: { id: "freeB", free: true },
-    cheap: { id: "cheap", free: false, rate: "x0.3" },
-    freeA: { id: "freeA", free: true },
+    premium: { id: "premium", free: false, access: "premium_only", rate: "x15" },
+    freeB: { id: "freeB", free: false, access: "free", rate: "x0.2" },
+    unlimitedB: { id: "unlimitedB", free: true, access: "free_unlimited" },
+    freeA: { id: "freeA", free: false, access: "free", rate: "x0.1" },
+    unlimitedA: { id: "unlimitedA", free: true, access: "free_unlimited" },
   }
-  const out = annotateModels(source, { tier: "young", remaining: 50 })
-  assert.deepEqual(Object.keys(out), ["freeB", "freeA", "cheap", "expensive", "premium"])
-  assert.equal(out.freeA.tag, AVAILABILITY_TAGS.free)
-  assert.equal(out.cheap.tag, "可用 · 扣积分 x0.3")
-  assert.equal(out.expensive.tag, "可用 · 扣积分 x5.9")
-  assert.equal(out.premium.tag, AVAILABILITY_TAGS.premiumLocked)
-  assert.equal("tag" in source.freeA, false, "source entries stay untouched")
+  const out = filterModelsForAccount(source, { premiumCredits: 0 })
+  assert.deepEqual(Object.keys(out), ["unlimitedB", "unlimitedA", "freeB", "freeA"])
+  assert.equal("access" in out.freeA, false)
+  assert.equal("tag" in out.freeA, false)
+  assert.equal("access" in source.freeA, true, "source entries stay untouched")
+  assert.equal("premium" in out, false)
 })
 
-test("annotateModels moves exhausted paid models below free models", () => {
+test("filterModelsForAccount includes premium models when account has premium credits", () => {
   const source = {
-    paid: { id: "paid", free: false, rate: "x1.6" },
-    free: { id: "free", free: true },
+    premium: { id: "premium", free: false, access: "premium_only", rate: "x15" },
+    free: { id: "free", free: false, access: "free", rate: "x0.2" },
+    unlimited: { id: "unlimited", free: true, access: "free_unlimited" },
   }
-  const out = annotateModels(source, { tier: "young", remaining: 0 })
-  assert.deepEqual(Object.keys(out), ["free", "paid"])
-  assert.equal(out.paid.tag, AVAILABILITY_TAGS.creditsExhausted)
+  const out = filterModelsForAccount(source, { premiumCredits: 5000 })
+  assert.deepEqual(Object.keys(out), ["unlimited", "free", "premium"])
+  for (const model of Object.values(out)) {
+    assert.equal("access" in model, false)
+    assert.equal("tag" in model, false)
+  }
 })
 
-test("static catalog gets tags for every model and marks premium Kimi last", () => {
+test("static catalog: 32 raw models; free account sees 9; premium account sees 32", () => {
   const raw = modelsForProvider()
-  assert.equal(raw["kimi-k3.1-pro"].premium, true)
-  const models = annotateModels(raw, {})
-  const keys = Object.keys(models)
-  assert.equal(keys.length, 32)
-  assert.deepEqual(keys.slice(0, 3), ["particle", "deepseek-v4.1-flash-1214", "glm-5.3-flash"])
-  for (const [id, model] of Object.entries(models)) {
-    assert.ok(model.tag, `${id} must have an availability tag`)
+  assert.equal(Object.keys(raw).length, 32)
+  assert.equal(raw["gpt-6.3-astra"].access, "premium_only")
+  assert.equal(raw["kimi-k3.1-pro"].access, "premium_only")
+  assert.equal(raw["hy4-flash"].access, "free")
+  assert.equal(raw["particle"].access, "free_unlimited")
+
+  const free = filterModelsForAccount(raw, {})
+  const freeKeys = Object.keys(free)
+  assert.equal(freeKeys.length, 9)
+  assert.deepEqual(freeKeys.slice(0, 3), ["particle", "deepseek-v4.1-flash-1214", "glm-5.3-flash"])
+  assert.equal("kimi-k3.1-pro" in free, false)
+  assert.equal("gpt-6.3-astra" in free, false)
+  assert.equal(free["hy4-flash"].access, undefined)
+  for (const model of Object.values(free)) {
+    assert.equal("tag" in model, false)
+    assert.equal("access" in model, false)
   }
-  assert.equal(models["particle"].tag, AVAILABILITY_TAGS.free)
-  assert.equal(models["deepseek-v4.1-flash-1214"].tag, AVAILABILITY_TAGS.free)
-  assert.equal("premium" in models["kimi-k3.1-pro"], false)
-  assert.equal(models["kimi-k3.1-pro"].tag, AVAILABILITY_TAGS.premium)
-  assert.equal(keys.at(-1), "kimi-k3.1-pro")
+
+  const premium = filterModelsForAccount(raw, { premiumCredits: 5000 })
+  assert.equal(Object.keys(premium).length, 32)
+  assert.equal("gpt-6.3-astra" in premium, true)
+  assert.equal("kimi-k3.1-pro" in premium, true)
+  assert.equal(Object.keys(premium).at(-1), "uncensored-1.2")
 })

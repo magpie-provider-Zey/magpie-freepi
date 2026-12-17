@@ -6,7 +6,7 @@
 ## 命令
 
 ```bash
-npm test          # 147 个离线测试（tests/unit + tests/contract）
+npm test          # 149 个离线测试（tests/unit + tests/contract）
 npm run check     # 形状 / 选项 / 文档事实 / 无本机路径检查
 npm run doctor    # 只读体检（登录态 / 版本 / 目录 / 广告状态，不发广告或对话）
 npm run probe     # 真机探测（花少量额度）
@@ -47,9 +47,10 @@ npm run probe     # 真机探测（花少量额度）
    `free` 只给目录里 `free: true` 的 3 个，其余用 `rate: "xN"`；显示名清前导装饰符与用量后缀；
    不要自己从倍率反推免费。公开 id 与上游 raw id 分开：公开 `deepseek-v4.1-flash-1214` 的 `api.id` 是
    `deepseek-v4.1-flash`；请求转发与回声归一都按 `PUBLIC_MODEL_IDS` 映射，不能把 raw id 直接暴露为公开模型键。
-   `src/availability.mjs` 给每个模型加可用性 `tag` 并排序（免费 → 可用积分 → 高级积分 → 不可用）；
-   `provider.models` 只读 `/me`（60 秒缓存，不触发广告/对话）判断当前账号剩余积分和 young 档位，
-   不把内部 `premium` 标志透传给宿主。
+   `src/availability.mjs` 按目录 `access`（free_unlimited/free/premium_only）和账号 `/me` 权限筛选模型：
+   免费模型始终显示，premium_only 只有 `premium_credits > 0`（或 active perk）才显示；
+   不贴标签，不把内部 `access` 透传给宿主；顺序为 free_unlimited → free → premium_only。
+   `provider.models`、`config.models`、`/v1/models` 共用同一筛选；`/me` 只读走 60 秒缓存，不触发广告/对话。
 
 ## 文件
 
@@ -61,7 +62,7 @@ npm run probe     # 真机探测（花少量额度）
 | `src/client.mjs` | 所有 HTTP 请求的唯一出口与公共请求头；流式首包超时 |
 | `src/ads.mjs` | 广告保活调度器（按 token 记账、串行、等待空闲） |
 | `src/catalog.mjs` | `/client-version` 目录拉取、缓存、映射、共享目录 store |
-| `src/availability.mjs` | 模型可用性标签、账号积分/tier 判断、模型列表排序 |
+| `src/availability.mjs` | 按账号权限筛选模型（access + premium credits/perks）、排序 |
 | `src/relay.mjs` | 对话转发、非 2xx 透传 + hint、冷却、流式接入 |
 | `src/echo-model.mjs` | 已知回声 `model` 重写、reasoning 双写 |
 | `src/sse.mjs` | 行级 SSE 安全网（`[DONE]`、首包/空闲超时） |
@@ -104,7 +105,7 @@ npm run probe     # 真机探测（花少量额度）
 
 ## 本机现状
 
-- 版本：本机已装插件为 0.1.13 本地补丁（上游 0.1.11 原树 `CLIENT_VERSION` 0.6.23，本地补丁 0.6.36，服务端最低 0.6.28）；包名 `magpie-freepi`；`CLIENT_VERSION` 在 `src/provider.mjs`，补丁台账见 `plugin-patches/magpie-freepi`。
+- 版本：本机已装插件为 0.1.14 本地补丁（上游 0.1.11 原树 `CLIENT_VERSION` 0.6.23，本地补丁 0.6.36，服务端最低 0.6.28）；包名 `magpie-freepi`；`CLIENT_VERSION` 在 `src/provider.mjs`，补丁台账见 `plugin-patches/magpie-freepi`。
 - 安装方式：`magpie plugin add github:magpie-provider-Zey/magpie-freepi`（本机目录 `C:\Users\85703\.config\magpie\plugins\node_modules\magpie-freepi`，改代码后 `magpie plugin off/on magpie-freepi`）。
 - provider id：`freepi`；模型前缀：`freepi/<model>`。
 - 已用本机 token 登录，卡片账号 `999AAAXXX`；旧 `freepi-proxy/accounts.json` 已删除。

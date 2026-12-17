@@ -14,7 +14,7 @@ import { createClient } from "./src/client.mjs"
 import { createAdKeeper } from "./src/ads.mjs"
 import { createUsageReader } from "./src/usage.mjs"
 import { createCatalogReader, createCatalogStore } from "./src/catalog.mjs"
-import { annotateModels, accountStateOfUsage } from "./src/availability.mjs"
+import { filterModelsForAccount } from "./src/availability.mjs"
 import { createRelay } from "./src/relay.mjs"
 import { CODES, errorResponse } from "./src/errors.mjs"
 import { PLUGIN_OPTIONS, adsKeepaliveEnabled } from "./src/options.mjs"
@@ -53,7 +53,8 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
         npm: SDK,
         api: BASE,
         // Same source as provider.models: last live /client-version snapshot, else static fallback.
-        models: annotateModels(catalogStore.current()),
+        // No account yet: show only models usable without premium credits.
+        models: filterModelsForAccount(catalogStore.current(), {}),
         searches: false,
       }
       cfg.provider[PROVIDER].website ??= PROVIDER_WEBSITE
@@ -133,7 +134,7 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
         // Read-only hook: never trigger ads here. Per-turn ads are driven by the relay.
         return {
           ...loaderBase,
-          fetch: createRelay({ getAuth, client, adKeeper, catalogReader, catalogStore, pacing, adsEnabled }),
+          fetch: createRelay({ getAuth, client, adKeeper, catalogReader, catalogStore, pacing, usageReader, adsEnabled }),
         }
       },
 
@@ -161,11 +162,11 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
           } catch {
           }
           try {
-            account = accountStateOfUsage(await usageReader.read(auth))
+            account = await usageReader.account(auth)
           } catch {
           }
         }
-        return annotateModels(models, account)
+        return filterModelsForAccount(models, account)
       },
     },
   }

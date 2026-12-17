@@ -36,7 +36,7 @@ test("入口只导出一个函数（多导一个会被当成第二个插件）",
   assert.deepEqual(exportedFunctions.map(([name]) => name), ["FreePiPlugin"])
 })
 
-test("config 钩子提供 provider 与完整静态模型表；用户已配置时不覆盖", async () => {
+test("config 钩子提供 provider 与免费静态模型表；用户已配置时不覆盖", async () => {
   const plugin = await pluginModule.FreePiPlugin({}, { fetch: fetchMock().fetchImpl })
 
   const cfg = {}
@@ -46,7 +46,8 @@ test("config 钩子提供 provider 与完整静态模型表；用户已配置时
   assert.equal(provider.npm, "@ai-sdk/openai-compatible")
   assert.equal(provider.api, "https://api.freepi.ai/v1")
   assert.equal(provider.searches, false)
-  assert.equal(Object.keys(provider.models).length, MODEL_DEFS.length)
+  assert.equal(Object.keys(provider.models).length, 9)
+  assert.equal("kimi-k3.1-pro" in provider.models, false)
 
   const custom = { provider: { freepi: { name: "自定义", models: { x: { id: "x" } } } } }
   await plugin.config(custom)
@@ -156,38 +157,74 @@ test("粘贴 token 登录：callback 验证后返回 success", async () => {
   assert.equal(result.access, TOKEN)
 })
 
-test("provider.models 无登录时返回静态兜底目录", async () => {
+test("provider.models 无登录时只返回免费模型（不列 premium_only）", async () => {
   const plugin = await pluginModule.FreePiPlugin({}, { fetch: fetchMock().fetchImpl })
   const models = await plugin.provider.models(undefined, {})
-  assert.equal(Object.keys(models).length, MODEL_DEFS.length)
+  assert.equal(Object.keys(models).length, 9)
   assert.equal(models["deepseek-v4.1-flash-1214"].free, true)
   assert.equal(models["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
-  assert.equal(models["deepseek-v4.1-flash-1214"].tag, "免费无限")
+  assert.equal("tag" in models["deepseek-v4.1-flash-1214"], false)
+  assert.equal("access" in models["deepseek-v4.1-flash-1214"], false)
   assert.deepEqual(models["deepseek-v4.1-flash-1214"].limit, { context: 200000, output: 32768 })
+  assert.equal("kimi-k3.1-pro" in models, false)
 })
 
-test("provider.models 有登录时使用 /client-version 的动态目录", async () => {
+test("provider.models 有登录时使用 /client-version 的动态目录并按账号权限筛选", async () => {
   const mock = fetchMock({
     "https://api.freepi.ai/client-version": () => json({
       min: "0.6.21",
       latest: "0.6.22",
       models: [
-        { id: "deepseek-v4.1-flash", display_name: "DeepSeek V4.1 Flash", free: true },
-        { id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro", free: false, usage_x: "22", note: "premium credits" },
+        { id: "deepseek-v4.1-flash", display_name: "DeepSeek V4.1 Flash", free: true, access: "free_unlimited" },
+        { id: "hy4-flash", display_name: "Hy4 Flash", free: false, access: "free", usage_x: "0.2" },
+        { id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro", free: false, access: "premium_only", usage_x: "15" },
         { id: "gemini-4-argon", display_name: "Gemini 4 Argon", unavailable: true },
       ],
+    }),
+    "https://api.freepi.ai/me": () => json({
+      user_id: "uuid-mount",
+      handle: "999AAAXXX",
+      tier: "new",
+      allowance_credits: 4000,
+      remaining_credits_today: 4000,
+      premium_credits: 0,
     }),
   })
   const plugin = await pluginModule.FreePiPlugin({}, { fetch: mock.fetchImpl })
   const models = await plugin.provider.models(undefined, { auth: { access: TOKEN, uid: "uuid-mount" } })
 
-  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro"])
+  assert.deepEqual(Object.keys(models), ["deepseek-v4.1-flash-1214", "hy4-flash"])
   assert.equal(models["deepseek-v4.1-flash-1214"].free, true)
   assert.equal(models["deepseek-v4.1-flash-1214"].name, "DeepSeek V4.1 Flash 1214")
   assert.equal(models["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
-  assert.equal(models["deepseek-v4.1-flash-1214"].tag, "免费无限")
-  assert.equal(models["kimi-k3.1-pro"].rate, "x22")
+  assert.equal("tag" in models["deepseek-v4.1-flash-1214"], false)
+  assert.equal("kimi-k3.1-pro" in models, false)
+})
+
+test("provider.models 对带 premium credits 的账号列出 premium_only 模型", async () => {
+  const mock = fetchMock({
+    "https://api.freepi.ai/client-version": () => json({
+      min: "0.6.28",
+      latest: "0.6.36",
+      models: [
+        { id: "particle", display_name: "Particle-1", free: true, access: "free_unlimited" },
+        { id: "hy4-flash", display_name: "Hy4 Flash", free: false, access: "free", usage_x: "0.2" },
+        { id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro", free: false, access: "premium_only", usage_x: "15" },
+      ],
+    }),
+    "https://api.freepi.ai/me": () => json({
+      user_id: "uuid-premium",
+      handle: "999AAAXXX",
+      tier: "established",
+      allowance_credits: 15000,
+      remaining_credits_today: 15000,
+      premium_credits: 5000,
+    }),
+  })
+  const plugin = await pluginModule.FreePiPlugin({}, { fetch: mock.fetchImpl })
+  const models = await plugin.provider.models(undefined, { auth: { access: TOKEN, uid: "uuid-premium" } })
+  assert.deepEqual(Object.keys(models), ["particle", "hy4-flash", "kimi-k3.1-pro"])
   assert.equal(models["kimi-k3.1-pro"].name, "Kimi K3.1 Pro")
-  assert.equal(models["kimi-k3.1-pro"].tag, "当前不可用 · 需高级积分")
-  assert.equal("premium" in models["kimi-k3.1-pro"], false, "internal premium flag is not exposed to host")
+  assert.equal("tag" in models["kimi-k3.1-pro"], false)
+  assert.equal("access" in models["kimi-k3.1-pro"], false)
 })

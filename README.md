@@ -6,7 +6,7 @@
 
 ### 免费的模型池也接进来：32 条目录自动同步，看广告保活维持免费额度，流式对话走 OpenAI 兼容 SSE。
 
-[![version](https://img.shields.io/badge/version-0.1.13-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.1.14-111111)](CHANGELOG.md)
 [![models](https://img.shields.io/badge/models-32-6ea8fe)](#模型目录)
 [![channel](https://img.shields.io/badge/channel-HTTP-2f81f7)](#通道)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
@@ -77,20 +77,19 @@
 - 公开模型 id 与上游 raw id 分开：`deepseek-v4.1-flash-1214` 是 Magpie 显示/路由的 id，`api.id` 仍是上游 `deepseek-v4.1-flash`；请求转发自动把公开 id 映射回 raw id，旧的 `freepi/deepseek-v4.1-flash` 请求仍兼容。
 - 显示名统一清理为规范名（如 `GLM-5.3-Flash`、`Kimi K3.1 Pro`、`Amazon Ergo 1.0`、`DeepSeek V4.1 Flash 1017 Ultrafast`），所有显示名的字母数字都包含对应公开 id，Magpie UI 不再在名称旁打印 raw id；`Kimi K3.1 Pro` 仍走 premium credits（x15）。
 
-### 模型可用性标签
+### 按账号权限显示模型
 
-模型列表每一行都带可用性标签，`provider.models` 会读只读 `/me`（60 秒缓存，不触发广告或对话）来判断当前账号：
+上游目录每个模型带 `access` 字段，插件按当前账号的权限筛选模型列表，不再给每个模型贴标签：
 
-| 标签 | 含义 |
-|---|---|
-| `免费无限` | Free Unlimited 模型，不扣积分，始终可用 |
-| `可用 · 扣积分 xN` | 今日还有积分，按倍率扣积分 |
-| `今日不可用 · 积分不足` | 今日剩余积分为 0，付费模型不可用 |
-| `需积分 xN` | 未登录或额度未知，需积分模型按倍率扣积分 |
-| `需高级积分` | premium credits 模型，需要高级积分 |
-| `当前不可用 · 需高级积分` | 当前账号（young）不能使用该 premium credits 模型 |
+| `access` | 数量 | 谁能看到 |
+|---|---:|---|
+| `free_unlimited` | 3 | 所有账号（Particle-1、DeepSeek V4.1 Flash 1214、GLM-5.3-Flash） |
+| `free` | 6 | 所有账号（每日免费额度模型） |
+| `premium_only` | 23 | 只有 `/me` 返回 `premium_credits > 0`（或有对应 active perk）的账号 |
 
-列表顺序按可用性排列：免费无限 → 可用积分（倍率从低到高） → 高级积分 → 当前不可用，方便先选免费和便宜的可用模型。
+- 未登录或没有 premium credits 的账号只看到 9 个免费模型；有 premium credits 的账号看到全部 32 个。
+- 列表顺序固定为 `free_unlimited` → `free` → `premium_only`，同组内保持目录顺序。
+- `/me` 只读、走 60 秒缓存，不触发广告或对话；`provider.models`、`config.models` 和 `/v1/models` 都按同一规则过滤。
 - 显示名会清理前导装饰符（如 `✨`）与 `· ~Nx usage` 之类的后缀。
 
 ## 登录与续期

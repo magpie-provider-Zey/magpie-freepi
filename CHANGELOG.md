@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.14 本地打磨 r7 — 2026-12-18（未发布）
+
+按账号权限筛选模型列表，替代 0.1.13 的满屏可用性标签：
+
+- `src/provider.mjs`：`MODEL_DEFS` 每条模型带 `access`（3 个 `free_unlimited`、6 个 `free`、23 个 `premium_only`），
+  `modelEntry` 透传内部 `access`，不再用 `premium` 标志。
+- `src/catalog.mjs`：目录条目按 `access` 映射；旧目录缺少 `access` 时按 `free`/`note` 推断，未知非免费模型保守归 `premium_only`。
+- `src/usage.mjs`：新增 `buildAccount(me)` 与 `usageReader.account(auth)`（与额度共用 60 秒 `/me` 缓存），
+  取 `premium_credits`、`credit_usd`、`subscription`、`active_perks` 等权限字段，只保留安全字段。
+- `src/availability.mjs`：重写为 `filterModelsForAccount(models, account)`；`free_unlimited`/`free` 始终显示，
+  `premium_only` 仅在有 premium credits（或对应 active perk）时显示；顺序 free_unlimited → free → premium_only；
+  输出不带 `tag`/`access`。当前无 premium credits 的账号只看到 9 个免费模型，不再显示必 403 的 GPT-6.3 Astra 等。
+- `index.mjs`、`src/relay.mjs`：`config.models`、`provider.models`、`/v1/models` 统一按账号权限筛选。
+- 测试：更新/新增 149 个离线测试；检查脚本改为禁止模型带 `tag` 或泄漏 `access`。
+- 文档：README、AGENTS、NOTICE、PROVENANCE、`docs/protocol.md` 同步，版本 0.1.14。
+
 ## 0.1.13 本地打磨 r6 — 2026-12-17（未发布）
 
 模型列表按当前账号标注可用性并排序，让用户直接看出哪些模型能用、哪些不能用：

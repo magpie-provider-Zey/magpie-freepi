@@ -29,6 +29,38 @@ export function toIso(value) {
   return undefined
 }
 
+export function buildAccount(me) {
+  if (!me || typeof me !== "object") return { known: false }
+  const subscription = me.subscription && typeof me.subscription === "object"
+    ? {
+        planId: String(me.subscription.plan_id ?? ""),
+        planName: String(me.subscription.plan_name ?? ""),
+        periodEnd: String(me.subscription.period_end ?? ""),
+      }
+    : null
+  const activePerks = Array.isArray(me.active_perks)
+    ? me.active_perks
+        .filter((perk) => perk && typeof perk === "object")
+        .map((perk) => ({
+          kind: String(perk.kind ?? ""),
+          models: Array.isArray(perk.models) ? perk.models.map((item) => String(item ?? "")) : [],
+          endsAt: String(perk.ends_at ?? ""),
+        }))
+    : []
+  return {
+    known: true,
+    tier: String(me.tier ?? "").trim().toLowerCase(),
+    remaining: finite(me.remaining_credits_today),
+    allowance: finite(me.allowance_credits),
+    bonusCredits: finite(me.bonus_credits),
+    premiumCredits: finite(me.premium_credits),
+    creditUsd: finite(me.credit_usd),
+    regularWalletCredits: finite(me.regular_wallet_credits),
+    subscription,
+    activePerks,
+  }
+}
+
 export function buildUsage({ auth, me } = {}) {
   const windows = []
 
@@ -100,35 +132,46 @@ export function createUsageReader({ client, adKeeper, ttlMs = ME_TTL_MS, now = (
     return task
   }
 
-  async function read(auth) {
+  async function load(auth) {
     prune()
     const token = tokenOf(auth)
-    if (!token) return { error: "未登录", windows: [] }
+    if (!token) return { error: { message: "未登录", status: 0, expired: false, upstreamText: "" }, token: "" }
 
     // Usage is a read-only hook: never trigger ad requests here.
     const hit = cache.get(token)
-    if (hit && now() < hit.until) {
-      return buildUsage({ auth, me: hit.me })
-    }
+    if (hit && now() < hit.until) return { me: hit.me, token }
 
     try {
       const me = await fetchMe(token)
       cache.set(token, { me, until: now() + ttlMs })
       prune()
-      return buildUsage({ auth, me })
+      return { me, token }
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        cache.delete(token)
-        return {
-          error: error.upstreamText || error.message,
-          ...(error.expired ? { signIn: "expired" } : {}),
-          windows: [],
-        }
-      }
-      if (hit?.me) return buildUsage({ auth, me: hit.me })
-      return { error: redactText(String(error?.message ?? error)), windows: [] }
+      if (error instanceof ApiError && error.status === 401) cache.delete(token)
+      return { error, hit, token }
     }
   }
 
-  return { read }
+  async function read(auth) {
+    const loaded = await load(auth)
+    if (loaded.me) return buildUsage({ auth, me: loaded.me })
+    const error = loaded.error
+    if (error instanceof ApiError && error.status === 401) {
+      return {
+        error: error.upstreamText || error.message,
+        ...(error.expired ? { signIn: "expired" } : {}),
+        windows: [],
+      }
+    }
+    if (loaded.hit?.me) return buildUsage({ auth, me: loaded.hit.me })
+    return { error: redactText(String(error?.message ?? error)), windows: [] }
+  }
+
+  async function account(auth) {
+    const loaded = await load(auth)
+    const me = loaded.me ?? loaded.hit?.me
+    return me ? buildAccount(me) : { known: false }
+  }
+
+  return { read, account }
 }

@@ -108,7 +108,8 @@ if (!plugin) {
   for (const [id, model] of Object.entries(models)) {
     if (model.id !== id) fail(`模型 ${id} 的 id 不一致`)
     if (!model.name) fail(`模型 ${id} 缺 name`)
-    if (!model.tag) fail(`模型 ${id} 缺可用性 tag（模型列表无法分辨能否使用）`)
+    if ("tag" in model) fail(`模型 ${id} 不应带 tag（按账号权限筛选模型，不靠标签）`)
+    if ("access" in model) fail(`模型 ${id} 的内部 access 字段不应暴露给宿主`)
     if (!alnum(model.name).includes(alnum(id))) {
       fail(`模型 ${id} 的显示名 ${model.name} 未包含 id 字母数字（UI 会露出 raw id）`)
     }

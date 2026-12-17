@@ -97,15 +97,15 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
 - `display_name` 可能带前导装饰符（如 `✨`）与 `· Free Unlimited: limited time`、`· ~Nx usage`、
   `· unavailable` 等后缀。插件清掉前导装饰符和后缀，再把 `section` / `note` 拼回名字。
 - 目录缓存过期后先返回旧表，后台刷新；刷新失败仍用旧表。
-- 可用性标签与排序（`src/availability.mjs`）：`provider.models` 对已登录账号读只读 `/me`（走 60 秒额度缓存，
-  不发广告、不发对话），按模型类型和账号状态给每个模型加宿主显示的 `tag`：
-  - `free: true` → `免费无限`；
-  - 普通积分模型：今日剩余积分 > 0 → `可用 · 扣积分 xN`（无倍率时 `可用 · 扣积分`）；剩余为 0 →
-    `今日不可用 · 积分不足`；未登录或额度未知 → `需积分 xN`；
-  - `premium credits` 模型（目录 `note` 含 premium credits，如 Kimi）：`tier === "young"` →
-    `当前不可用 · 需高级积分`，其它档位 → `需高级积分`。
-  - 输出顺序：免费无限（保持目录顺序）→ 可用/未知积分模型（倍率从低到高）→ 高级积分 → 当前不可用（倍率从低到高）。
-  - 内部 `premium` 标志只用于排序打标，不写进返回给宿主的模型对象；无账号/读 `/me` 失败时退回未知标签，不抛错。
+- 按账号权限筛选模型（`src/availability.mjs`）：`/client-version` 每条模型带 `access`：
+  `free_unlimited`（3 条）、`free`（6 条）、`premium_only`（23 条）。插件读只读 `/me`（60 秒缓存，
+  不发广告、不发对话）取 `premium_credits`、`credit_usd`、`subscription`、`active_perks`：
+  - `free_unlimited` 与 `free` 始终显示；
+  - `premium_only` 只有 `premium_credits > 0`（或有覆盖该模型且未过期的 active perk）才显示；
+    旧服务端没有 `premium_credits` 时退回看 `credit_usd > 0` 或有效 `subscription`；
+  - 未登录/读 `/me` 失败时只显示 9 个免费模型，不列 premium_only。
+  - 输出顺序：`free_unlimited` → `free` → `premium_only`，同组保持目录顺序；内部 `access` 字段不返回给宿主，
+    也不给模型加 `tag`。`config.models`、`provider.models`、`/v1/models` 用同一套筛选。
 
 ## 对话转发
 

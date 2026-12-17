@@ -22,6 +22,7 @@ import { newTurnId } from "./ids.mjs"
 import { rewriteServedModelResponse } from "./echo-model.mjs"
 import { createCooldownGate } from "./cooldown.mjs"
 import { createPacingGate } from "./pacing.mjs"
+import { filterModelsForAccount } from "./availability.mjs"
 
 const MODELS_PATH = /\/models\/?$/u
 const CHAT_PATH = /\/chat\/completions\/?$/u
@@ -153,6 +154,7 @@ export function createRelay({
   now = () => Date.now(),
   pacing,
   cooldownGate,
+  usageReader,
   adsEnabled = () => true,
   adWaitMs = AD_WAIT_MAX_MS,
   idleTimeoutMs = STREAM_IDLE_TIMEOUT_MS,
@@ -233,7 +235,15 @@ export function createRelay({
 
     if (MODELS_PATH.test(path) && method === "GET") {
       const models = catalogReader ? await catalogReader.read(auth).catch(() => null) : null
-      return modelsResponse(models && Object.keys(models).length > 0 ? models : (catalogStore?.current?.() ?? modelsForProvider()))
+      const source = models && Object.keys(models).length > 0 ? models : (catalogStore?.current?.() ?? modelsForProvider())
+      let account = {}
+      if (usageReader && typeof usageReader.account === "function") {
+        try {
+          account = await usageReader.account(auth)
+        } catch {
+        }
+      }
+      return modelsResponse(filterModelsForAccount(source, account))
     }
 
     if (!CHAT_PATH.test(path) || method !== "POST") {

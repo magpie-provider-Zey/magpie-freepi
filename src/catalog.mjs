@@ -80,6 +80,15 @@ function stringList(value) {
   return out
 }
 
+export function normalizeCatalogAccess(model, free = model?.free === true) {
+  const access = String(model?.access ?? "").trim()
+  if (access === "free_unlimited" || access === "free" || access === "premium_only") return access
+  if (free === true) return "free_unlimited"
+  if (/premium\s*credits/iu.test(String(model?.note ?? ""))) return "premium_only"
+  // Older catalogs did not expose access: treat unknown non-free models as premium-only (safe default).
+  return "premium_only"
+}
+
 export function entryFromCatalog(model, { defaultId } = {}) {
   const id = String(model?.id ?? "").trim()
   if (!id || model?.unavailable === true) return null
@@ -87,7 +96,7 @@ export function entryFromCatalog(model, { defaultId } = {}) {
   const mappedName = PUBLIC_MODEL_IDS[id]?.name
 
   const free = model?.free === true
-  const premium = /premium\s*credits/iu.test(String(model?.note ?? ""))
+  const access = normalizeCatalogAccess(model, free)
   const usage = model?.usage_x === null || model?.usage_x === undefined
     ? ""
     : String(model.usage_x).trim()
@@ -102,7 +111,7 @@ export function entryFromCatalog(model, { defaultId } = {}) {
     name: mappedName ?? catalogName(model),
     free,
     rate: free || !usage ? undefined : `x${usage}`,
-    ...(premium ? { premium: true } : {}),
+    ...(access ? { access } : {}),
     default: publicId === publicModelIdOf(defaultId),
     ...(context ? { context } : {}),
     ...(output ? { output } : {}),

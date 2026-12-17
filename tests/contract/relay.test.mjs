@@ -69,7 +69,8 @@ test("/models 由插件自己回答，不打上游", async () => {
   assert.equal(response.status, 200)
   const body = await response.json()
   assert.equal(body.object, "list")
-  assert.equal(body.data.length, MODEL_DEFS.length)
+  assert.equal(body.data.length, 9)
+  assert.equal(body.data.some((m) => m.id === "kimi-k3.1-pro"), false)
   assert.equal(client.chatCalls.length, 0)
 })
 
