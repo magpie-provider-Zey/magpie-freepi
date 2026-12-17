@@ -49,6 +49,10 @@ if (registry) {
 for (const file of ["README.md", "ERROR-CODES.md", "CHANGELOG.md", "LICENSE", "NOTICE.md", "AGENTS.md", "docs/protocol.md"]) {
   if (!fs.existsSync(path.join(ROOT, file))) fail(`缺 ${file}`)
 }
+const readmeLogo = path.join(ROOT, "assets/icon.svg")
+if (!fs.existsSync(readmeLogo)) fail("缺本地 README LOGO：assets/icon.svg")
+const readmeText = fs.existsSync(path.join(ROOT, "README.md")) ? fs.readFileSync(path.join(ROOT, "README.md"), "utf8") : ""
+if (!readmeText.includes("assets/icon.svg")) fail("README.md 未引用本地 LOGO assets/icon.svg")
 
 const sourceFiles = []
 for (const dir of [".", "src"]) {
@@ -100,9 +104,14 @@ if (!plugin) {
   const website = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).magpie.providers.freepi.website
   if (cfg.provider?.freepi?.website !== website) fail(`config.website 应为 ${website}`)
   if (Object.keys(models).length === 0) fail("config.models 为空（界面会显示 0 models）")
+  const alnum = (value) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/gu, "")
   for (const [id, model] of Object.entries(models)) {
     if (model.id !== id) fail(`模型 ${id} 的 id 不一致`)
     if (!model.name) fail(`模型 ${id} 缺 name`)
+    if (!alnum(model.name).includes(alnum(id))) {
+      fail(`模型 ${id} 的显示名 ${model.name} 未包含 id 字母数字（UI 会露出 raw id）`)
+    }
+    if (!model.api?.id) fail(`模型 ${id} 缺 api.id（上游 raw id）`)
     if (typeof model.free !== "boolean") fail(`模型 ${id} 的 free 必须是布尔值`)
     if (typeof model.capabilities?.input?.image !== "boolean") {
       fail(`模型 ${id} 的 capabilities.input.image 必须是布尔值`)

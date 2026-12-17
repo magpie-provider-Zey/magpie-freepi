@@ -6,7 +6,7 @@
 
 ### 免费的模型池也接进来：32 条目录自动同步，看广告保活维持免费额度，流式对话走 OpenAI 兼容 SSE。
 
-[![version](https://img.shields.io/badge/version-0.1.11-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.1.12-111111)](CHANGELOG.md)
 [![models](https://img.shields.io/badge/models-32-6ea8fe)](#模型目录)
 [![channel](https://img.shields.io/badge/channel-HTTP-2f81f7)](#通道)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
@@ -26,7 +26,7 @@
 
 - 入口：free-pi 的 OpenAI 兼容接口，模型目录来自 `/client-version`，用量来自 `/me`。
 - 模型目录：`config` 与 `provider.models` 共用同一份 `/client-version` 目录缓存；登录后跟随线上目录自动更新，目录拉不到时退回随包的 32 条静态表。
-- 流式对话：支持流式与非流式；成功响应经 SSE 安全网——只重写已知回声 `model`（`deepseek-v4-flash-202605` 假标签、`deepseek-ai/deepseek-v4.1-flash-1214` / `deepseek-ai/deepseek-v41-flash-1017` / `deepseek/deepseek-v4.1-flash-1214` / `deepseek-v4.1-flash-1214` → `deepseek-v4.1-flash`、`glm5.3flash` → `glm-5.3-flash`、`freepi/<模型>` 等价回声；未知与真实换模型透传）、`reasoning_content` ↔ `reasoning` 双写、缺 `[DONE]` 自动补齐、收到 `[DONE]` 立即停读，并有首包与空闲超时。
+- 流式对话：支持流式与非流式；成功响应经 SSE 安全网——只重写已知回声 `model`（`deepseek-v4-flash-202605` 假标签、`deepseek-ai/deepseek-v4.1-flash-1214` / `deepseek-ai/deepseek-v41-flash-1017` / `deepseek/deepseek-v4.1-flash-1214` / `deepseek-v4.1-flash` / `deepseek-v4.1-flash-1214` → `deepseek-v4.1-flash-1214`、`glm5.3flash` → `glm-5.3-flash`、`freepi/<模型>` 等价回声；未知与真实换模型透传）、`reasoning_content` ↔ `reasoning` 双写、缺 `[DONE]` 自动补齐、收到 `[DONE]` 立即停读，并有首包与空闲超时。
 - 只读钩子（`loader` / `provider.models` / `usage`）不触发广告。
 - 同账号的广告与对话串行执行并带小幅抖动。
 - 非 2xx 错误保留状态码、`code` / `message` 与 `Retry-After`，只在 JSON 错误体追加中文 `hint`（`error.hint`）和 `x-freepi-error-kind` 头；插件不自动重试、不自动换号。
@@ -40,29 +40,29 @@
 | 模型 id | 显示名 | 免费 | 倍率 | 输入 |
 |---|---|---|---|---|
 | `particle` | Particle-1 | 是 | — | 文本 |
-| `deepseek-v4.1-flash` | DeepSeek V4.1 Flash 1214 | 是 | — | 文本 / 图片 |
-| `glm-5.3-flash` | GLM 5.3 Flash | 是 | — | 文本 / 图片 / 视频 |
+| `deepseek-v4.1-flash-1214` | DeepSeek V4.1 Flash 1214 | 是 | — | 文本 / 图片 |
+| `glm-5.3-flash` | GLM-5.3-Flash | 是 | — | 文本 / 图片 / 视频 |
 | `abliterated-large-flash` | Abliterated Large Flash · Defense | 否 | x24 | 文本 |
 | `abliterated-large-v2` | Abliterated Large V2 · Defense | 否 | x73 | 文本 |
-| `amazon-ergo-1.0` | Amazon Ergo | 否 | x4.3 | 文本 |
-| `deepseek-v4.1-flash-1017-ultrafast` | DeepSeek V4.1 Flash 600tps | 否 | x2.2 | 文本 |
+| `amazon-ergo-1.0` | Amazon Ergo 1.0 | 否 | x4.3 | 文本 |
+| `deepseek-v4.1-flash-1017-ultrafast` | DeepSeek V4.1 Flash 1017 Ultrafast | 否 | x2.2 | 文本 |
 | `deepseek-v4.1-flash-abliterated` | DeepSeek V4.1 Flash Abliterated · Defense | 否 | x24 | 文本 |
 | `deepseek-v4-pro` | DeepSeek V4 Pro | 否 | x5.9 | 文本 |
 | `gemini-4-carbon` | Gemini 4 Carbon | 否 | x13 | 文本 |
 | `gemini-4-hydrogen` | Gemini 4 Hydrogen | 否 | x9.6 | 文本 |
 | `gemini-4-neon` | Gemini 4 Neon | 否 | x19 | 文本 |
 | `gemma-4-uncensored` | Gemma 4 Uncensored · Defense | 否 | x24 | 文本 |
-| `glm-4.7-flash-heretic` | GLM 4.7 Flash Heretic · Defense | 否 | x24 | 文本 |
-| `glm-5.4` | GLM 5.4 | 否 | x9.2 | 文本 |
+| `glm-4.7-flash-heretic` | GLM-4.7-Flash-Heretic · Defense | 否 | x24 | 文本 |
+| `glm-5.4` | GLM-5.4 | 否 | x9.2 | 文本 |
 | `gpt-6.2-astra` | GPT-6.2 Astra | 否 | x51 | 文本 |
 | `gpt-6.3-astra` | GPT-6.3 Astra | 否 | x51 | 文本 |
 | `gpt-oss-20b` | GPT-OSS 20B | 否 | x0.2 | 文本 |
 | `hy4-flash` | Hy4 Flash | 否 | x0.2 | 文本 |
 | `inkling-2-mini` | Inkling 2 Mini | 否 | x0.5 | 文本 |
-| `kimi-k3.1-pro` | Kimi K3.1 Pro · premium credits | 否 | x15 | 文本 / 图片 / 视频 |
+| `kimi-k3.1-pro` | Kimi K3.1 Pro | 否 | x15 | 文本 / 图片 / 视频 |
 | `ling-3.0-flash` | Ling 3.0 Flash | 否 | x0.1 | 文本 |
 | `ling-3.1-flash` | Ling 3.1 Flash | 否 | x0.3 | 文本 |
-| `mimo-v2.6-flash` | MiMo V2.6 Flash (Xiaomi) | 否 | x0.6 | 文本 / 图片 / 视频 |
+| `mimo-v2.6-flash` | MiMo V2.6 Flash | 否 | x0.6 | 文本 / 图片 / 视频 |
 | `qwen3.5-35b-darkbloom` | Qwen3.5 35B (Darkbloom) | 否 | x1.6 | 文本 |
 | `qwen3.6-plus-uncensored` | Qwen 3.6 Plus Uncensored · Defense | 否 | x24 | 文本 |
 | `qwen3.7-flash` | Qwen 3.7 Flash | 否 | x0.7 | 文本 |
@@ -73,7 +73,9 @@
 | `uncensored-1.2` | Uncensored 1.2 · Defense | 否 | x24 | 文本 |
 
 - 上下文 / 输出统一按 CLI 的保守值 **200,000 / 32,768**；`reasoning=true`、`toolcall=true`、cost 0。目录若提供 `context_window` / `max_output_tokens` / `reasoning_efforts` 才覆盖；当前目录不提供，所以 `capabilities.efforts` 为空数组、不生成 `variants`。
-- 输入模态按 `MODEL_INPUTS` 标出 4 个多模态模型（`deepseek-v4.1-flash`、`glm-5.3-flash`、`kimi-k3.1-pro`、`mimo-v2.6-flash`）；CLI 自己走 vision 工具所以 CLI 配置写 text-only，magpie 直接透传图片。
+- 输入模态按 `MODEL_INPUTS` 标出 4 个多模态模型（`deepseek-v4.1-flash-1214`、`glm-5.3-flash`、`kimi-k3.1-pro`、`mimo-v2.6-flash`）；CLI 自己走 vision 工具所以 CLI 配置写 text-only，magpie 直接透传图片。
+- 公开模型 id 与上游 raw id 分开：`deepseek-v4.1-flash-1214` 是 Magpie 显示/路由的 id，`api.id` 仍是上游 `deepseek-v4.1-flash`；请求转发自动把公开 id 映射回 raw id，旧的 `freepi/deepseek-v4.1-flash` 请求仍兼容。
+- 显示名统一清理为规范名（如 `GLM-5.3-Flash`、`Kimi K3.1 Pro`、`Amazon Ergo 1.0`、`DeepSeek V4.1 Flash 1017 Ultrafast`），所有显示名的字母数字都包含对应公开 id，Magpie UI 不再在名称旁打印 raw id；`Kimi K3.1 Pro` 仍走 premium credits（x15）。
 - 显示名会清理前导装饰符（如 `✨`）与 `· ~Nx usage` 之类的后缀。
 
 ## 登录与续期
@@ -100,7 +102,7 @@
 magpie plugin add github:magpie-provider-Zey/magpie-freepi
 ```
 
-仓库是私有的，本机 git 需要具备对应 GitHub 授权，例如先执行 `gh auth login`。作为 magpie 插件加载后，在供应商列表里选择 **free-pi**，按提示登录即可。
+包名：`magpie-freepi`。仓库是私有的，本机 git 需要具备对应 GitHub 授权，例如先执行 `gh auth login`。作为 magpie 插件加载后，在供应商列表里选择 **free-pi**，按提示登录即可。
 
 在插件根目录运行：
 
@@ -118,7 +120,7 @@ CI（`.github/workflows/test.yml`）在 push / PR 时跑语法检查、`npm test
 
 ```text
 index.mjs                 插件钩子装配（config / auth / provider）
-src/provider.mjs          地址、CLIENT_VERSION、静态模型表、模态、回声别名、超时常量
+src/provider.mjs          地址、CLIENT_VERSION、静态模型表、公开 id/显示名映射、模态、回声别名、超时常量
 src/auth.mjs              JWT、身份、设备码登录
 src/client.mjs            所有 HTTP 请求出口、公共请求头、流式首包超时
 src/ads.mjs               广告保活调度器（按账号、串行、可等待空闲）
@@ -139,15 +141,17 @@ tests/unit/               单元测试
 tests/contract/           钩子与 relay 契约测试
 tests/live/               真机脚本说明（不进 CI）
 docs/protocol.md          协议证据
+assets/icon.svg           本地 README / 插件图标
+PROVENANCE.md             来源与本地打磨记录
 ```
 
 ## 已知限制
 
 - 上游仓库 2026-12-17 起为 404，无法从上游同步；升级或重装需用本地补丁集重放本地修改，补丁集放在插件包之外。
-- 上游原始流式样本未单独抓取：SSE 安全网按 OpenAI 兼容 SSE 规格实现（`[DONE]`、`reasoning_content` / `reasoning`）。2026-12-17 经 3426 流式最小请求验证 `freepi/deepseek-v4.1-flash` 响应 `model` 与 `usage.served` 均为公开 id；回声重写只覆盖 `KNOWN_MODEL_ECHO_ALIASES` 中已有 usage 证据的标签（含 `deepseek-ai/...` 上游池标签与 `glm5.3flash`），未知 `model` 值一律透传，不掩饰真实换模型。
+- 上游原始流式样本未单独抓取：SSE 安全网按 OpenAI 兼容 SSE 规格实现（`[DONE]`、`reasoning_content` / `reasoning`）。2026-12-17 经 3426 流式最小请求验证 `freepi/deepseek-v4.1-flash-1214` HTTP 200，响应 `model` 与 `usage.jsonl` 的 `model`/`served` 均为 `deepseek-v4.1-flash-1214`；更早一次 `freepi/deepseek-v4.1-flash` 也验证过旧链路。回声重写只覆盖 `KNOWN_MODEL_ECHO_ALIASES` 中已有 usage 证据的标签（含 `deepseek-ai/...` 上游池标签与 `glm5.3flash`），未知 `model` 值一律透传，不掩饰真实换模型。
 - 每模型上下文 / 输出当前统一用 CLI 保守值 200,000 / 32,768；官网标称值（如 1M）未采用，目录也未提供 efforts，所以不生成 `variants`。
 - 402 / 403 / 429 冷却为账号级短冷却（402 5 分钟、403 1 分钟、429 按 `Retry-After` 上限 30 分钟）；模型级 403 不冷却，但连续失败可能让整号短暂等待。
-- 0.6.36 下广告保活与真机流式长连接只在离线 mock 覆盖，真实上游行为未验证；`deepseek-v4.1-flash` 实际后端版本需另跑指纹确认。
+- 0.6.36 下广告保活与真机流式长连接只在离线 mock 覆盖，真实上游行为未验证；`deepseek-v4.1-flash-1214`（上游 `deepseek-v4.1-flash`）实际后端版本需另跑指纹确认。
 - 关闭 `ads_keepalive` 后插件不发任何广告请求，免费额度可能无法保活。
 
 ## 许可与来源

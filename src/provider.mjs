@@ -26,6 +26,26 @@ export const CLI_CONTEXT_WINDOW = 200_000
 export const CLI_MAX_OUTPUT = 32_768
 export const CONSENT_VERSION = "4"
 
+// 公开 id 给 Magpie 显示与路由；上游 raw id 只放在 model.api.id 并随请求发回上游。
+export const PUBLIC_MODEL_IDS = Object.freeze({
+  "deepseek-v4.1-flash": Object.freeze({ id: "deepseek-v4.1-flash-1214", name: "DeepSeek V4.1 Flash 1214" }),
+})
+export const API_MODEL_IDS = Object.freeze({
+  "deepseek-v4.1-flash-1214": "deepseek-v4.1-flash",
+})
+
+// 公开显示名统一规范：与公开 id 字母数字对齐（避免 Magpie 在名称旁打印 raw id），
+// 并与其他已标准化渠道的同名模型保持一致。
+export const PUBLIC_MODEL_NAMES = Object.freeze({
+  "amazon-ergo-1.0": "Amazon Ergo 1.0",
+  "deepseek-v4.1-flash-1017-ultrafast": "DeepSeek V4.1 Flash 1017 Ultrafast",
+  "glm-4.7-flash-heretic": "GLM-4.7-Flash-Heretic · Defense",
+  "glm-5.3-flash": "GLM-5.3-Flash",
+  "glm-5.4": "GLM-5.4",
+  "kimi-k3.1-pro": "Kimi K3.1 Pro",
+  "mimo-v2.6-flash": "MiMo V2.6 Flash",
+})
+
 export const MODEL_INPUTS = Object.freeze({
   "deepseek-v4.1-flash": ["text", "image"],
   "glm-5.3-flash": ["text", "image", "video"],
@@ -38,29 +58,29 @@ export const MODEL_INPUTS = Object.freeze({
 export const MODEL_DEFS = Object.freeze([
   { id: "particle", name: "Particle-1", free: true, default: true },
   { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash 1214", free: true },
-  { id: "glm-5.3-flash", name: "GLM 5.3 Flash", free: true },
+  { id: "glm-5.3-flash", name: "GLM-5.3-Flash", free: true },
 
   { id: "abliterated-large-flash", name: "Abliterated Large Flash · Defense", rate: "x24" },
   { id: "abliterated-large-v2", name: "Abliterated Large V2 · Defense", rate: "x73" },
-  { id: "amazon-ergo-1.0", name: "Amazon Ergo", rate: "x4.3" },
-  { id: "deepseek-v4.1-flash-1017-ultrafast", name: "DeepSeek V4.1 Flash 600tps", rate: "x2.2" },
+  { id: "amazon-ergo-1.0", name: "Amazon Ergo 1.0", rate: "x4.3" },
+  { id: "deepseek-v4.1-flash-1017-ultrafast", name: "DeepSeek V4.1 Flash 1017 Ultrafast", rate: "x2.2" },
   { id: "deepseek-v4.1-flash-abliterated", name: "DeepSeek V4.1 Flash Abliterated · Defense", rate: "x24" },
   { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", rate: "x5.9" },
   { id: "gemini-4-carbon", name: "Gemini 4 Carbon", rate: "x13" },
   { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", rate: "x9.6" },
   { id: "gemini-4-neon", name: "Gemini 4 Neon", rate: "x19" },
   { id: "gemma-4-uncensored", name: "Gemma 4 Uncensored · Defense", rate: "x24" },
-  { id: "glm-4.7-flash-heretic", name: "GLM 4.7 Flash Heretic · Defense", rate: "x24" },
-  { id: "glm-5.4", name: "GLM 5.4", rate: "x9.2" },
+  { id: "glm-4.7-flash-heretic", name: "GLM-4.7-Flash-Heretic · Defense", rate: "x24" },
+  { id: "glm-5.4", name: "GLM-5.4", rate: "x9.2" },
   { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", rate: "x51" },
   { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", rate: "x51" },
   { id: "gpt-oss-20b", name: "GPT-OSS 20B", rate: "x0.2" },
   { id: "hy4-flash", name: "Hy4 Flash", rate: "x0.2" },
   { id: "inkling-2-mini", name: "Inkling 2 Mini", rate: "x0.5" },
-  { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro · premium credits", rate: "x15" },
+  { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro", rate: "x15" },
   { id: "ling-3.0-flash", name: "Ling 3.0 Flash", rate: "x0.1" },
   { id: "ling-3.1-flash", name: "Ling 3.1 Flash", rate: "x0.3" },
-  { id: "mimo-v2.6-flash", name: "MiMo V2.6 Flash (Xiaomi)", rate: "x0.6" },
+  { id: "mimo-v2.6-flash", name: "MiMo V2.6 Flash", rate: "x0.6" },
   { id: "qwen3.5-35b-darkbloom", name: "Qwen3.5 35B (Darkbloom)", rate: "x1.6" },
   { id: "qwen3.6-plus-uncensored", name: "Qwen 3.6 Plus Uncensored · Defense", rate: "x24" },
   { id: "qwen3.7-flash", name: "Qwen 3.7 Flash", rate: "x0.7" },
@@ -79,10 +99,9 @@ export const FAKE_SERVED_MODEL_LABELS = Object.freeze({
 })
 
 export const KNOWN_MODEL_ECHO_ALIASES = Object.freeze({
-  "deepseek-ai/deepseek-v4.1-flash-1214": "deepseek-v4.1-flash",
-  "deepseek-ai/deepseek-v41-flash-1017": "deepseek-v4.1-flash",
-  "deepseek/deepseek-v4.1-flash-1214": "deepseek-v4.1-flash",
-  "deepseek-v4.1-flash-1214": "deepseek-v4.1-flash",
+  "deepseek-ai/deepseek-v4.1-flash-1214": "deepseek-v4.1-flash-1214",
+  "deepseek-ai/deepseek-v41-flash-1017": "deepseek-v4.1-flash-1214",
+  "deepseek/deepseek-v4.1-flash-1214": "deepseek-v4.1-flash-1214",
   "glm5.3flash": "glm-5.3-flash",
 })
 
@@ -103,8 +122,12 @@ function effortList(value) {
 }
 
 export function modelEntry(def) {
-  const id = def.id
-  const inputs = Array.isArray(def.inputs) ? def.inputs : (MODEL_INPUTS[id] ?? ["text"])
+  const rawId = def.id
+  const id = publicModelIdOf(rawId)
+  const apiId = apiModelIdOf(rawId)
+  const inputs = Array.isArray(def.inputs)
+    ? def.inputs
+    : (MODEL_INPUTS[rawId] ?? MODEL_INPUTS[apiId] ?? ["text"])
   const flags = {
     text: inputs.includes("text"),
     image: inputs.includes("image"),
@@ -118,11 +141,12 @@ export function modelEntry(def) {
   const tools = def.tools !== false
   const context = positiveInt(def.context, CLI_CONTEXT_WINDOW)
   const output = positiveInt(def.output, CLI_MAX_OUTPUT)
+  const name = PUBLIC_MODEL_IDS[rawId]?.name ?? PUBLIC_MODEL_NAMES[id] ?? PUBLIC_MODEL_NAMES[rawId] ?? def.name ?? id
 
   return {
     id,
-    name: def.name || id,
-    api: { id, url: BASE, npm: SDK },
+    name,
+    api: { id: apiId, url: BASE, npm: SDK },
     status: "active",
     free: def.free === true,
     ...(def.rate ? { rate: def.rate } : {}),
@@ -150,7 +174,10 @@ export function modelEntry(def) {
 
 function modelEntries() {
   const out = {}
-  for (const def of MODEL_DEFS) out[def.id] = modelEntry(def)
+  for (const def of MODEL_DEFS) {
+    const entry = modelEntry(def)
+    out[entry.id] = entry
+  }
   return out
 }
 
@@ -163,4 +190,25 @@ export const modelsForProvider = modelsForConfig
 export function stripModelPrefix(model) {
   const raw = String(model ?? "").trim()
   return raw.startsWith(`${PROVIDER}/`) ? raw.slice(PROVIDER.length + 1) : raw
+}
+
+export function publicModelIdOf(value) {
+  const raw = stripModelPrefix(value)
+  if (!raw) return ""
+  const lower = raw.toLowerCase()
+  for (const [rawId, info] of Object.entries(PUBLIC_MODEL_IDS)) {
+    if (lower === rawId.toLowerCase() || lower === String(info.id).toLowerCase()) return info.id
+  }
+  return raw
+}
+
+export function apiModelIdOf(value) {
+  const raw = stripModelPrefix(value)
+  if (!raw) return ""
+  if (API_MODEL_IDS[raw]) return API_MODEL_IDS[raw]
+  const lower = raw.toLowerCase()
+  for (const [rawId, info] of Object.entries(PUBLIC_MODEL_IDS)) {
+    if (lower === rawId.toLowerCase() || lower === String(info.id).toLowerCase()) return rawId
+  }
+  return raw
 }

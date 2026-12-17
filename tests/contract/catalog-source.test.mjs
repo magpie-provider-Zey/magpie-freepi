@@ -70,6 +70,8 @@ test("entryFromCatalog: uses catalog provided context/output/efforts; otherwise 
     reasoning_efforts: ["low", "high"],
   })
   assert.deepEqual(rich.limit, { context: 1048576, output: 393216 })
+  assert.equal(rich.id, "deepseek-v4.1-flash-1214")
+  assert.equal(rich.api.id, "deepseek-v4.1-flash")
   assert.deepEqual(rich.capabilities.efforts, ["low", "high"])
   assert.deepEqual(rich.variants, {
     low: { reasoningEffort: "low" },
@@ -138,7 +140,8 @@ test("config and provider.models share the plugin instance catalog store", async
   assert.equal(Object.keys(cfgBefore.provider.freepi.models).length, MODEL_DEFS.length)
 
   const live = await plugin.provider.models(undefined, { auth: { access: TOKEN, uid: "uuid-src" } })
-  assert.deepEqual(Object.keys(live).sort(), ["deepseek-v4.1-flash", "kimi-k3.1-pro", "qwen4-35b-a3b"])
+  assert.deepEqual(Object.keys(live).sort(), ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "qwen4-35b-a3b"])
+  assert.equal(live["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
   assert.equal(live["kimi-k3.1-pro"].default, true)
   assert.equal(live["qwen4-35b-a3b"].name, "Qwen 4 35B A3B")
 
@@ -151,5 +154,5 @@ test("config and provider.models share the plugin instance catalog store", async
   const modelsRes = await loader.fetch("https://api.freepi.ai/v1/models", { method: "GET" })
   assert.equal(modelsRes.status, 200)
   const body = await modelsRes.json()
-  assert.deepEqual(body.data.map((m) => m.id).sort(), ["deepseek-v4.1-flash", "kimi-k3.1-pro", "qwen4-35b-a3b"])
+  assert.deepEqual(body.data.map((m) => m.id).sort(), ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "qwen4-35b-a3b"])
 })

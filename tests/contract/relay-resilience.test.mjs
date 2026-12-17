@@ -69,7 +69,7 @@ test("relay SSE: known echo model rewritten, reasoning double-written, DONE kept
   const client = clientFrom([upstream])
   const relay = relayFor(client)
   const response = await relay(CHAT_URL, chatInit({
-    model: "freepi/deepseek-v4.1-flash",
+    model: "freepi/deepseek-v4.1-flash-1214",
     messages: [{ role: "user", content: "hi" }],
     stream: true,
   }))
@@ -80,11 +80,12 @@ test("relay SSE: known echo model rewritten, reasoning double-written, DONE kept
   assert.equal(text.includes("deepseek-v4-flash-202605"), false)
   assert.ok(text.includes("\r\n\r\n"))
   const first = JSON.parse(text.split("\n")[0].slice(6))
-  assert.equal(first.model, "deepseek-v4.1-flash")
+  assert.equal(first.model, "deepseek-v4.1-flash-1214")
   assert.equal(first.choices[0].delta.reasoning, "think")
   assert.equal(first.choices[0].delta.reasoning_content, "think")
   assert.ok(text.endsWith("data: [DONE]\n\n"))
   assert.equal(client.chatCalls.length, 1)
+  assert.equal(JSON.parse(client.chatCalls[0].bodyText).model, "deepseek-v4.1-flash")
 })
 
 test("relay SSE: unknown model passes through untouched and missing DONE is appended", async () => {
@@ -92,23 +93,25 @@ test("relay SSE: unknown model passes through untouched and missing DONE is appe
   const client = clientFrom([sseResponse([line])])
   const relay = relayFor(client)
   const response = await relay(CHAT_URL, chatInit({
-    model: "deepseek-v4.1-flash",
+    model: "deepseek-v4.1-flash-1214",
     messages: [],
     stream: true,
   }))
   assert.equal(await response.text(), `${line}data: [DONE]\n\n`)
+  assert.equal(JSON.parse(client.chatCalls[0].bodyText).model, "deepseek-v4.1-flash")
 })
 
 test("relay non-stream JSON: known echo rewritten; unknown JSON keeps original Response object", async () => {
   const known = clientFrom([json({ model: "deepseek-v4-flash-202605", choices: [{ message: { content: "pong" } }] })])
-  const knownRes = await relayFor(known)(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash", messages: [] }))
+  const knownRes = await relayFor(known)(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1214", messages: [] }))
   assert.equal(knownRes.status, 200)
-  assert.equal((await knownRes.json()).model, "deepseek-v4.1-flash")
+  assert.equal((await knownRes.json()).model, "deepseek-v4.1-flash-1214")
+  assert.equal(JSON.parse(known.chatCalls[0].bodyText).model, "deepseek-v4.1-flash")
 
   const unknownBody = { model: "some-unknown", choices: [] }
   const upstream = json(unknownBody)
   const unknown = clientFrom([upstream])
-  const unknownRes = await relayFor(unknown)(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash", messages: [] }))
+  const unknownRes = await relayFor(unknown)(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1214", messages: [] }))
   assert.equal(unknownRes, upstream)
   assert.deepEqual(await unknownRes.json(), unknownBody)
 })
@@ -120,21 +123,21 @@ test("relay: deepseek-ai vendor echo normalized in both SSE and JSON responses; 
     "data: [DONE]\n\n",
   ])
   const streamRes = await relayFor(clientFrom([streamUpstream]))(CHAT_URL, chatInit({
-    model: "freepi/deepseek-v4.1-flash",
+    model: "freepi/deepseek-v4.1-flash-1214",
     messages: [{ role: "user", content: "hi" }],
     stream: true,
   }))
   assert.equal(streamRes.status, 200)
   const streamText = await streamRes.text()
   assert.equal(streamText.includes(vendor), false)
-  assert.equal(JSON.parse(streamText.split("\n")[0].slice(6)).model, "deepseek-v4.1-flash")
+  assert.equal(JSON.parse(streamText.split("\n")[0].slice(6)).model, "deepseek-v4.1-flash-1214")
 
   const jsonRes = await relayFor(clientFrom([json({ model: vendor, choices: [{ message: { content: "pong" } }] })]))(
     CHAT_URL,
-    chatInit({ model: "deepseek-v4.1-flash", messages: [] }),
+    chatInit({ model: "deepseek-v4.1-flash-1214", messages: [] }),
   )
   assert.equal(jsonRes.status, 200)
-  assert.equal((await jsonRes.json()).model, "deepseek-v4.1-flash")
+  assert.equal((await jsonRes.json()).model, "deepseek-v4.1-flash-1214")
 
   const swapRes = await relayFor(clientFrom([json({ model: "deepseek-v4.1-flash", choices: [] })]))(
     CHAT_URL,

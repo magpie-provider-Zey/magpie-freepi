@@ -1,16 +1,21 @@
 {
-  "name": "@baijiu666/magpie-freepi",
-  "version": "0.1.11",
-  "description": "magpie-FreePI：把 free-pi（freepi.ai）的免费模型池接进 magpie：自动看广告保活、流式透传、不再需要 Python 反代。",
+  "name": "magpie-freepi",
+  "version": "0.1.12",
+  "description": "magpie-freepi：把 free-pi（freepi.ai）的免费模型池接进 magpie：自动看广告保活、流式透传、不再需要 Python 反代。",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
   "files": [
     "index.mjs",
     "src",
+    "docs",
+    "scripts",
+    "tests",
+    "assets",
     "README.md",
     "AGENTS.md",
     "NOTICE.md",
+    "PROVENANCE.md",
     "ERROR-CODES.md",
     "CHANGELOG.md",
     "LICENSE",
@@ -61,7 +66,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/magpie-provider-Zey/magpie-freepi.git"
+    "url": "https://github.com/magpie-provider-Zey/magpie-freepi.git"
   },
   "homepage": "https://github.com/magpie-provider-Zey/magpie-freepi#readme",
   "bugs": {

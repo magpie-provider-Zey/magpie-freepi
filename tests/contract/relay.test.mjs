@@ -79,7 +79,7 @@ test("成功的流式响应经 SSE 安全网：内容保留并补齐缺失的 [D
   const { fetch: relay } = relayFor(client)
 
   const response = await relay(CHAT_URL, chatInit({
-    model: "freepi/deepseek-v4.1-flash",
+    model: "freepi/deepseek-v4.1-flash-1214",
     messages: [{ role: "user", content: "hi" }],
     stream: true,
   }))

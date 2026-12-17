@@ -11,7 +11,8 @@ import {
 import { sseResponse, streamOf } from "../fixtures/helpers.mjs"
 
 const FAKE = "deepseek-v4-flash-202605"
-const REQUESTED = "deepseek-v4.1-flash"
+const REQUESTED = "deepseek-v4.1-flash-1214"
+const REQUESTED_RAW = "deepseek-v4.1-flash"
 const BACKEND = "deepseek/deepseek-v4.1-flash-1214"
 const BACKEND_SHORT = "deepseek-v4.1-flash-1214"
 const BACKEND_VENDOR = "deepseek-ai/deepseek-v4.1-flash-1214"
@@ -22,12 +23,16 @@ const GLM_ECHO = "glm5.3flash"
 test("servedEchoModelFor: known fake label, backend label, prefixed echo; unknown/null passthrough", () => {
   assert.equal(servedEchoModelFor(FAKE, REQUESTED), REQUESTED)
   assert.equal(servedEchoModelFor(FAKE, "freepi/particle"), "particle")
-  assert.equal(servedEchoModelFor(BACKEND, REQUESTED), "deepseek-v4.1-flash")
-  assert.equal(servedEchoModelFor(BACKEND_SHORT, "particle"), "deepseek-v4.1-flash")
-  assert.equal(servedEchoModelFor(BACKEND_VENDOR, REQUESTED), "deepseek-v4.1-flash")
-  assert.equal(servedEchoModelFor(BACKEND_VENDOR_1017, REQUESTED), "deepseek-v4.1-flash")
+  assert.equal(servedEchoModelFor(BACKEND, REQUESTED), "deepseek-v4.1-flash-1214")
+  assert.equal(servedEchoModelFor(BACKEND_SHORT, "particle"), null)
+  assert.equal(servedEchoModelFor(BACKEND_VENDOR, REQUESTED), "deepseek-v4.1-flash-1214")
+  assert.equal(servedEchoModelFor(BACKEND_VENDOR_1017, REQUESTED), "deepseek-v4.1-flash-1214")
   assert.equal(servedEchoModelFor(GLM_ECHO, GLM_REQUESTED), GLM_REQUESTED)
   assert.equal(servedEchoModelFor(`freepi/${REQUESTED}`, REQUESTED), REQUESTED)
+  assert.equal(servedEchoModelFor(REQUESTED_RAW, REQUESTED), REQUESTED, "raw upstream echo maps to public id")
+  assert.equal(servedEchoModelFor(`freepi/${REQUESTED_RAW}`, REQUESTED), REQUESTED)
+  assert.equal(servedEchoModelFor(REQUESTED, REQUESTED_RAW), null, "public response to legacy raw request needs no rewrite")
+  assert.equal(servedEchoModelFor(REQUESTED_RAW, REQUESTED_RAW), REQUESTED, "raw request echo normalizes to public id")
   assert.equal(servedEchoModelFor(REQUESTED, REQUESTED), null, "same as requested needs no rewrite")
   for (const other of ["particle", "deepseek-v4-pro", "some-other-model", "deepseek-ai/some-other-model", "default", "", null, undefined, 42, {}]) {
     assert.equal(servedEchoModelFor(other, REQUESTED), null, String(other))
@@ -37,12 +42,13 @@ test("servedEchoModelFor: known fake label, backend label, prefixed echo; unknow
 })
 
 test("servedEchoModelFor: deepseek-ai vendor echo and glm label are equivalent; real swaps pass through", () => {
-  assert.equal(servedEchoModelFor(BACKEND_VENDOR, REQUESTED), "deepseek-v4.1-flash")
-  assert.equal(servedEchoModelFor(BACKEND_VENDOR, `freepi/${REQUESTED}`), "deepseek-v4.1-flash")
-  assert.equal(servedEchoModelFor(BACKEND_VENDOR_1017, REQUESTED), "deepseek-v4.1-flash")
+  assert.equal(servedEchoModelFor(BACKEND_VENDOR, REQUESTED), "deepseek-v4.1-flash-1214")
+  assert.equal(servedEchoModelFor(BACKEND_VENDOR, `freepi/${REQUESTED}`), "deepseek-v4.1-flash-1214")
+  assert.equal(servedEchoModelFor(BACKEND_VENDOR_1017, REQUESTED), "deepseek-v4.1-flash-1214")
   assert.equal(servedEchoModelFor(GLM_ECHO, GLM_REQUESTED), GLM_REQUESTED)
   assert.equal(servedEchoModelFor(GLM_ECHO, `freepi/${GLM_REQUESTED}`), GLM_REQUESTED)
   assert.equal(servedEchoModelFor(REQUESTED, GLM_REQUESTED), null, "real swap to another catalog model is not rewritten")
+  assert.equal(servedEchoModelFor(REQUESTED_RAW, GLM_REQUESTED), null, "real swap to raw deepseek is not rewritten")
   assert.equal(servedEchoModelFor(GLM_REQUESTED, REQUESTED), null, "real swap to glm is not rewritten")
   assert.equal(servedEchoModelFor("deepseek-ai/DeepSeek-V4.1-Flash", REQUESTED), null, "unobserved vendor label stays visible")
 })
@@ -60,7 +66,7 @@ test("rewriteServedModelJsonText: rewrites known echoes and preserves other fiel
   assert.equal(out.id, "chatcmpl-test")
 
   const backendOut = JSON.parse(rewriteServedModelJsonText(JSON.stringify({ model: BACKEND, choices: [] }), "particle"))
-  assert.equal(backendOut.model, "deepseek-v4.1-flash")
+  assert.equal(backendOut.model, "deepseek-v4.1-flash-1214")
 
   const prefixed = JSON.parse(rewriteServedModelJsonText(JSON.stringify({ model: `freepi/${REQUESTED}` }), REQUESTED))
   assert.equal(prefixed.model, REQUESTED)
@@ -90,24 +96,24 @@ test("rewriteServedModelJsonText/rewriteSseDataLine/rewriteServedModelResponse: 
     choices: [{ index: 0, message: { role: "assistant", content: "pong" }, finish_reason: "stop" }],
   }
   const vendorOut = JSON.parse(rewriteServedModelJsonText(JSON.stringify(vendor), REQUESTED))
-  assert.equal(vendorOut.model, "deepseek-v4.1-flash")
+  assert.equal(vendorOut.model, "deepseek-v4.1-flash-1214")
   assert.deepEqual(vendorOut.choices, vendor.choices)
 
   const oldVendor = JSON.parse(rewriteServedModelJsonText(JSON.stringify({ model: BACKEND_VENDOR_1017 }), REQUESTED))
-  assert.equal(oldVendor.model, "deepseek-v4.1-flash")
+  assert.equal(oldVendor.model, "deepseek-v4.1-flash-1214")
 
   const glmOut = JSON.parse(rewriteServedModelJsonText(JSON.stringify({ model: GLM_ECHO, choices: [] }), GLM_REQUESTED))
   assert.equal(glmOut.model, GLM_REQUESTED)
 
   const vendorLine = `data: {"model":"${BACKEND_VENDOR}","choices":[{"delta":{"content":"hi"}}]}`
   const vendorLineOut = rewriteSseDataLine(vendorLine, REQUESTED)
-  assert.equal(JSON.parse(vendorLineOut.slice(6)).model, "deepseek-v4.1-flash")
+  assert.equal(JSON.parse(vendorLineOut.slice(6)).model, "deepseek-v4.1-flash-1214")
   assert.equal(JSON.parse(vendorLineOut.slice(6)).choices[0].delta.content, "hi")
 
   const noSpaceLine = `data:{"model":"${BACKEND_VENDOR}","choices":[]}`
   const noSpaceOut = rewriteSseDataLine(noSpaceLine, REQUESTED)
   assert.ok(noSpaceOut.startsWith("data:{"))
-  assert.equal(JSON.parse(noSpaceOut.slice(5)).model, "deepseek-v4.1-flash")
+  assert.equal(JSON.parse(noSpaceOut.slice(5)).model, "deepseek-v4.1-flash-1214")
 
   const swapJson = JSON.stringify({ model: REQUESTED, choices: [] })
   assert.equal(rewriteServedModelJsonText(swapJson, GLM_REQUESTED), swapJson, "real swap JSON untouched")
@@ -118,7 +124,7 @@ test("rewriteServedModelJsonText/rewriteSseDataLine/rewriteServedModelResponse: 
   })
   const jsonOut = await rewriteServedModelResponse(jsonRes, REQUESTED, false)
   assert.equal(jsonOut.headers.get("content-length"), null)
-  assert.equal((await jsonOut.json()).model, "deepseek-v4.1-flash")
+  assert.equal((await jsonOut.json()).model, "deepseek-v4.1-flash-1214")
 
   const sseRes = new Response(streamOf([
     `data: {"model":"${BACKEND_VENDOR}","choices":[{"delta":{"content":"po"}}]}\n\n`,
@@ -127,7 +133,7 @@ test("rewriteServedModelJsonText/rewriteSseDataLine/rewriteServedModelResponse: 
   const sseOut = await rewriteServedModelResponse(sseRes, REQUESTED, true)
   const sseText = await sseOut.text()
   assert.equal(sseText.includes(BACKEND_VENDOR), false)
-  assert.equal(JSON.parse(sseText.split("\n")[0].slice(6)).model, "deepseek-v4.1-flash")
+  assert.equal(JSON.parse(sseText.split("\n")[0].slice(6)).model, "deepseek-v4.1-flash-1214")
   assert.ok(sseText.endsWith("data: [DONE]\n\n"))
 })
 
@@ -139,7 +145,7 @@ test("rewriteSseDataLine: rewrites known echo model, preserves prefix formatting
   assert.equal(payload.choices[0].delta.content, FAKE, "content literal untouched")
 
   const backendLine = `data: {"model":"${BACKEND}","choices":[]}`
-  assert.equal(JSON.parse(rewriteSseDataLine(backendLine, REQUESTED).slice(6)).model, "deepseek-v4.1-flash")
+  assert.equal(JSON.parse(rewriteSseDataLine(backendLine, REQUESTED).slice(6)).model, "deepseek-v4.1-flash-1214")
 
   const prefixedLine = `data: {"model":"freepi/${REQUESTED}","choices":[]}`
   assert.equal(JSON.parse(rewriteSseDataLine(prefixedLine, REQUESTED).slice(6)).model, REQUESTED)

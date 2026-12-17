@@ -2,18 +2,22 @@ import test from "node:test"
 import assert from "node:assert/strict"
 
 import {
+  API_MODEL_IDS,
   CLI_CONTEXT_WINDOW,
   CLIENT_VERSION,
   CLI_MAX_OUTPUT,
   MODEL_DEFS,
   MODEL_INPUTS,
+  PUBLIC_MODEL_IDS,
+  apiModelIdOf,
   modelsForConfig,
   modelsForProvider,
+  publicModelIdOf,
   stripModelPrefix,
 } from "../../src/provider.mjs"
 import { catalogName, checkClientVersion, createCatalogReader, entryFromCatalog, modelsFromCatalog } from "../../src/catalog.mjs"
 
-const FREE_IDS = ["deepseek-v4.1-flash", "glm-5.3-flash", "particle"]
+const FREE_IDS = ["deepseek-v4.1-flash-1214", "glm-5.3-flash", "particle"]
 
 test("静态兜底表与 /client-version 的可用模型一致（2026-12-17 线上 32 条）", () => {
   const config = modelsForConfig()
@@ -40,9 +44,10 @@ test("free 只给官方 Free Unlimited 的 3 个，其余带 usage_x 倍率", ()
 
 test("上下文/输出/reasoning/工具按 CLI；输入模态按 MODEL_INPUTS", () => {
   for (const [id, model] of Object.entries(modelsForProvider())) {
-    const inputs = MODEL_INPUTS[id] ?? ["text"]
+    const inputs = MODEL_INPUTS[model.api.id] ?? ["text"]
     const attachment = inputs.some((inputModality) => inputModality !== "text")
     assert.equal(model.id, id)
+    assert.equal(apiModelIdOf(id), model.api.id)
     assert.deepEqual(model.limit, { context: CLI_CONTEXT_WINDOW, output: CLI_MAX_OUTPUT }, id)
     assert.deepEqual(model.modalities.input, inputs, id)
     assert.equal(model.capabilities.input.image, inputs.includes("image"), id)
@@ -57,7 +62,8 @@ test("上下文/输出/reasoning/工具按 CLI；输入模态按 MODEL_INPUTS", 
 
 test("多模态只给实测/站点确认的 4 个模型", () => {
   const providerModels = modelsForProvider()
-  assert.deepEqual(providerModels["deepseek-v4.1-flash"].modalities.input, ["text", "image"])
+  assert.deepEqual(providerModels["deepseek-v4.1-flash-1214"].modalities.input, ["text", "image"])
+  assert.deepEqual(providerModels["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
   assert.deepEqual(providerModels["glm-5.3-flash"].modalities.input, ["text", "image", "video"])
   assert.deepEqual(providerModels["kimi-k3.1-pro"].modalities.input, ["text", "image", "video"])
   assert.deepEqual(providerModels["mimo-v2.6-flash"].modalities.input, ["text", "image", "video"])
@@ -70,26 +76,40 @@ test("多模态只给实测/站点确认的 4 个模型", () => {
 test("默认模型与倍率抽查（2026-12-17 线上目录）", () => {
   const providerModels = modelsForProvider()
   assert.equal(providerModels["particle"].default, true)
-  assert.equal(providerModels["deepseek-v4.1-flash"].default, undefined)
-  assert.equal(providerModels["deepseek-v4.1-flash"].name, "DeepSeek V4.1 Flash 1214")
+  assert.equal(providerModels["deepseek-v4.1-flash-1214"].default, undefined)
+  assert.equal(providerModels["deepseek-v4.1-flash-1214"].name, "DeepSeek V4.1 Flash 1214")
+  assert.equal(providerModels["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
+  assert.equal("deepseek-v4.1-flash" in providerModels, false, "raw id 不能作为公开模型键")
   assert.equal(providerModels["hy4-flash"].rate, "x0.2")
   assert.equal(providerModels["solar-pro-4"].rate, "x0.9")
   assert.equal(providerModels["mimo-v2.6-flash"].rate, "x0.6")
   assert.equal(providerModels["qwen3.5-35b-darkbloom"].rate, "x1.6")
   assert.equal(providerModels["deepseek-v4-pro"].rate, "x5.9")
   assert.equal(providerModels["kimi-k3.1-pro"].rate, "x15")
-  assert.match(providerModels["kimi-k3.1-pro"].name, /premium credits/u)
+  assert.equal(providerModels["kimi-k3.1-pro"].name, "Kimi K3.1 Pro")
   assert.match(providerModels["abliterated-large-v2"].name, /Defense/u)
   assert.equal(providerModels["abliterated-large-v2"].rate, "x73")
   assert.equal(providerModels["deepseek-v4.1-flash-1017-ultrafast"].rate, "x2.2")
+  assert.equal(providerModels["deepseek-v4.1-flash-1017-ultrafast"].name, "DeepSeek V4.1 Flash 1017 Ultrafast")
   assert.equal(providerModels["amazon-ergo-1.0"].rate, "x4.3")
+  assert.equal(providerModels["amazon-ergo-1.0"].name, "Amazon Ergo 1.0")
+  assert.equal(providerModels["glm-5.3-flash"].name, "GLM-5.3-Flash")
   assert.equal(providerModels["glm-5.4"].rate, "x9.2")
+  assert.equal(providerModels["glm-5.4"].name, "GLM-5.4")
+  assert.equal(providerModels["mimo-v2.6-flash"].name, "MiMo V2.6 Flash")
   assert.equal(providerModels["gpt-6.3-astra"].rate, "x51")
   assert.equal(providerModels["qwen4-35b-a3b"].rate, "x0.3")
   assert.equal(providerModels["ultra-ultra-fast-credits"].rate, "x2.6")
   assert.equal(providerModels["gemini-4-neon"].rate, "x19")
   assert.equal(providerModels["gemini-4-carbon"].rate, "x13")
   assert.equal(providerModels["gemini-4-hydrogen"].rate, "x9.6")
+})
+
+test("所有模型显示名都包含公开 id 的字母数字，避免 UI 露出 raw id", () => {
+  const alnum = (value) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/gu, "")
+  for (const [id, model] of Object.entries(modelsForProvider())) {
+    assert.ok(alnum(model.name).includes(alnum(id)), `${id} 的显示名 ${model.name} 必须包含 id`)
+  }
 })
 
 test("目录条目：free/usage_x/section/note/unavailable 的映射", () => {
@@ -106,10 +126,10 @@ test("目录条目：free/usage_x/section/note/unavailable 的映射", () => {
   assert.equal(Object.keys(models).length, 4, "unavailable 的不列")
   assert.equal(models.particle.free, true)
   assert.equal(models.particle.default, true)
-  assert.equal(models["deepseek-v4.1-flash-1017-ultrafast"].name, "DeepSeek V4.1 Flash 600tps")
+  assert.equal(models["deepseek-v4.1-flash-1017-ultrafast"].name, "DeepSeek V4.1 Flash 1017 Ultrafast")
   assert.equal(models["deepseek-v4.1-flash-1017-ultrafast"].rate, "x1.6")
   assert.equal(models["uncensored-1.2"].name, "Uncensored 1.2 · Defense")
-  assert.equal(models["kimi-k3.1-pro"].name, "Kimi K3.1 Pro · premium credits")
+  assert.equal(models["kimi-k3.1-pro"].name, "Kimi K3.1 Pro")
   assert.equal(models["kimi-k3.1-pro"].rate, "x22")
   assert.equal(entryFromCatalog(null), null)
 
@@ -233,9 +253,18 @@ test("createCatalogReader：缓存、stale 回退、失败负缓存、并发合�
   assert.equal(okReader.versionStatus().behindLatest, false)
 })
 
-test("stripModelPrefix 去掉 magpie 的 provider 前缀", () => {
+test("stripModelPrefix 去掉 magpie 的 provider 前缀；公开 id 与 raw id 双向映射", () => {
   assert.equal(stripModelPrefix("freepi/deepseek-v4.1-flash"), "deepseek-v4.1-flash")
   assert.equal(stripModelPrefix("deepseek-v4.1-flash"), "deepseek-v4.1-flash")
   assert.equal(stripModelPrefix("  freepi/particle  "), "particle")
   assert.equal(stripModelPrefix(""), "")
+  assert.equal(PUBLIC_MODEL_IDS["deepseek-v4.1-flash"].id, "deepseek-v4.1-flash-1214")
+  assert.equal(API_MODEL_IDS["deepseek-v4.1-flash-1214"], "deepseek-v4.1-flash")
+  assert.equal(publicModelIdOf("deepseek-v4.1-flash"), "deepseek-v4.1-flash-1214")
+  assert.equal(publicModelIdOf("freepi/deepseek-v4.1-flash"), "deepseek-v4.1-flash-1214")
+  assert.equal(publicModelIdOf("deepseek-v4.1-flash-1214"), "deepseek-v4.1-flash-1214")
+  assert.equal(apiModelIdOf("deepseek-v4.1-flash-1214"), "deepseek-v4.1-flash")
+  assert.equal(apiModelIdOf("freepi/deepseek-v4.1-flash-1214"), "deepseek-v4.1-flash")
+  assert.equal(publicModelIdOf("glm-5.3-flash"), "glm-5.3-flash")
+  assert.equal(apiModelIdOf("glm-5.3-flash"), "glm-5.3-flash")
 })

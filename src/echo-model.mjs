@@ -9,6 +9,9 @@ import {
   FAKE_SERVED_MODEL_LABELS,
   KNOWN_MODEL_ECHO_ALIASES,
   PROVIDER,
+  PUBLIC_MODEL_IDS,
+  apiModelIdOf,
+  publicModelIdOf,
   stripModelPrefix,
 } from "./provider.mjs"
 import { transformSseStream } from "./sse.mjs"
@@ -16,6 +19,8 @@ import { transformSseStream } from "./sse.mjs"
 const ECHO_LABELS = Object.freeze([
   ...Object.keys(FAKE_SERVED_MODEL_LABELS),
   ...Object.keys(KNOWN_MODEL_ECHO_ALIASES),
+  ...Object.keys(PUBLIC_MODEL_IDS),
+  ...Object.values(PUBLIC_MODEL_IDS).map((info) => info.id),
   `${PROVIDER}/`,
 ])
 
@@ -33,18 +38,26 @@ export function servedEchoModelFor(value, requestedModel) {
   if (!requestedModel) return null
   const requested = String(requestedModel)
   const stripped = stripModelPrefix(requested)
+  const publicTarget = publicModelIdOf(stripped) || stripped || requested
+  const apiTarget = apiModelIdOf(stripped) || stripped
 
   const fake = Object.prototype.hasOwnProperty.call(FAKE_SERVED_MODEL_LABELS, value)
     ? FAKE_SERVED_MODEL_LABELS[value]
     : undefined
-  if (fake === "*") return stripped || requested
-  if (typeof fake === "string") return fake
+  if (fake === "*") return publicTarget || requested
+  if (typeof fake === "string") return publicModelIdOf(fake)
 
   if (Object.prototype.hasOwnProperty.call(KNOWN_MODEL_ECHO_ALIASES, value)) {
     return KNOWN_MODEL_ECHO_ALIASES[value]
   }
 
-  if (stripped && value === `${PROVIDER}/${stripped}` && value !== stripped) return stripped
+  const equivalents = new Set()
+  for (const candidate of [requested, stripped, publicTarget, apiTarget]) {
+    if (!candidate) continue
+    equivalents.add(candidate)
+    equivalents.add(`${PROVIDER}/${candidate}`)
+  }
+  if (equivalents.has(value)) return value === publicTarget ? null : publicTarget
   return null
 }
 

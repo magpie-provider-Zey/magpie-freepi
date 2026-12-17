@@ -6,7 +6,7 @@
 ## 命令
 
 ```bash
-npm test          # 141 个离线测试（tests/unit + tests/contract）
+npm test          # 142 个离线测试（tests/unit + tests/contract）
 npm run check     # 形状 / 选项 / 文档事实 / 无本机路径检查
 npm run doctor    # 只读体检（登录态 / 版本 / 目录 / 广告状态，不发广告或对话）
 npm run probe     # 真机探测（花少量额度）
@@ -45,7 +45,8 @@ npm run probe     # 真机探测（花少量额度）
    `capabilities.efforts` 为空数组、不臆造 `variants`。**输入模态不照抄 CLI 的 text**
    （它走自己的 vision 工具）：`MODEL_INPUTS` 里 4 个模型支持图片/视频/音频，其余 text-only。
    `free` 只给目录里 `free: true` 的 3 个，其余用 `rate: "xN"`；显示名清前导装饰符与用量后缀；
-   不要自己从倍率反推免费。
+   不要自己从倍率反推免费。公开 id 与上游 raw id 分开：公开 `deepseek-v4.1-flash-1214` 的 `api.id` 是
+   `deepseek-v4.1-flash`；请求转发与回声归一都按 `PUBLIC_MODEL_IDS` 映射，不能把 raw id 直接暴露为公开模型键。
 
 ## 文件
 
@@ -81,7 +82,7 @@ npm run probe     # 真机探测（花少量额度）
   透传图片，所以插件按 `MODEL_INPUTS` 给 4 个模型标了图片/视频/音频。
 - `/model_requires_credits`（young 账号用 Kimi）：上游 403 原样透传，不本地改写。
 - 2026-11-18 目录：18 个可用模型，新增 `hy4-flash`（x0.2）；Kimi 变 `premium credits`（x22），
-  ultrafast 变 `DeepSeek V4.1 Flash 600tps`（x1.6）。
+  ultrafast 变 `DeepSeek V4.1 Flash 1017 Ultrafast`（x1.6，旧显示名 600tps）。
 - 2026-11-22 目录：28 个可用模型，新增 Gemini 4 Carbon/Hydrogen/Neon、GPT-6.2 Astra、
   GPT-OSS 20B、Inkling 2 Mini、Ling 3.0/3.1 Flash、Qwen 3.7 Flash、Solar Mini 4；
   静态兜底与实时目录同步更新。
@@ -99,8 +100,8 @@ npm run probe     # 真机探测（花少量额度）
 
 ## 本机现状
 
-- 版本：本机已装插件为 0.1.11 本地补丁（上游 0.1.11 原树 `CLIENT_VERSION` 0.6.23，本地补丁 0.6.36，服务端最低 0.6.28）；`CLIENT_VERSION` 在 `src/provider.mjs`，补丁台账见 `plugin-patches/magpie-freepi`。
-- 安装方式：`magpie plugin add D:\AI\magpie\magpie-FreePI`（path 安装，改代码后重启 magpie 生效）。
+- 版本：本机已装插件为 0.1.12 本地补丁（上游 0.1.11 原树 `CLIENT_VERSION` 0.6.23，本地补丁 0.6.36，服务端最低 0.6.28）；包名 `magpie-freepi`；`CLIENT_VERSION` 在 `src/provider.mjs`，补丁台账见 `plugin-patches/magpie-freepi`。
+- 安装方式：`magpie plugin add github:magpie-provider-Zey/magpie-freepi`（本机目录 `C:\Users\85703\.config\magpie\plugins\node_modules\magpie-freepi`，改代码后 `magpie plugin off/on magpie-freepi`）。
 - provider id：`freepi`；模型前缀：`freepi/<model>`。
 - 已用本机 token 登录，卡片账号 `999AAAXXX`；旧 `freepi-proxy/accounts.json` 已删除。
 - 与 Python 反代同时跑同一个 token 会互相抢并发；调试时只留一个。

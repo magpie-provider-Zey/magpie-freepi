@@ -62,7 +62,7 @@ const chatResponse = await client.chat({
     "x-turn-id": keeper.turnIdFor(auth),
   },
   bodyText: JSON.stringify({
-    model: "deepseek-v4.1-flash",
+    model: "deepseek-v4.1-flash-1214",
     messages: [{ role: "user", content: "Reply with the single word OK." }],
     max_tokens: 64,
     stream: false,

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.12 本地打磨 r5 — 2026-12-17（未发布）
+
+公开模型 id 与上游 raw id 分离：free-pi 的 `DeepSeek V4.1 Flash 1214` 在 Magpie 里改为公开 id
+`deepseek-v4.1-flash-1214`，上游 raw id 仍为 `deepseek-v4.1-flash`（Magpie 侧不再露出无版本后缀的旧 id）：
+
+- `src/provider.mjs` 新增 `PUBLIC_MODEL_IDS` / `API_MODEL_IDS`、`publicModelIdOf` / `apiModelIdOf`；
+  `modelEntry` 输出 `id = 公开 id`、`api.id = 上游 raw id`，静态表与动态目录都以公开 id 为键，
+  显示名固定为 `DeepSeek V4.1 Flash 1214`。
+- 新增 `PUBLIC_MODEL_NAMES` 统一显示名：`GLM-5.3-Flash`、`GLM-5.4`、`GLM-4.7-Flash-Heretic · Defense`、
+  `Kimi K3.1 Pro`（去掉 premium credits 后缀）、`MiMo V2.6 Flash`、`Amazon Ergo 1.0`、
+  `DeepSeek V4.1 Flash 1017 Ultrafast`；每个显示名都包含公开 id 的字母数字，UI 不再打印 raw id。
+- 包名从 `@baijiu666/magpie-freepi` 改为 `magpie-freepi`（registry-entry 同步），移除会发布公共 npm 的
+  `.github/workflows/publish.yml`；`scripts/probe-live.mjs` 改用公开 id 请求。
+- `src/catalog.mjs` 的目录条目映射公开 id/raw id；默认模型比较仍按 raw 目录 id 匹配。
+- `src/relay.mjs` 请求转发前用 `apiModelIdOf` 把公开 id 映射回 raw id；旧 `freepi/deepseek-v4.1-flash`
+  请求继续兼容。`src/echo-model.mjs` 把等价回声（含 raw id、公开 id、provider 前缀和已知上游池标签）
+  统一归一为公开 id，未知模型与真实换模型继续透传。
+- 测试：更新目录/挂载/relay/回声断言并补充公开↔raw 映射、旧 raw 请求兼容、真实换模型与全部模型
+  显示名不含 raw id 的断言；离线测试 142 个全部通过。
+- 文档：README、AGENTS、NOTICE、PROVENANCE、`docs/protocol.md` 同步公开 id、显示名、包名与安装方式。
+- 已验证：`magpie plugin off/on` 重载，3426 `/v1/models` 返回公开 id；3426 流式最小请求 HTTP 200，响应 `model` 与 `usage.jsonl` 的 `model`/`served` 均为 `deepseek-v4.1-flash-1214`；离线测试 142/142、`node scripts/check.mjs` 通过；配置迁移备份与 SHA-256 已记。
+- 未验证：桌面 UI 目检与真机多轮回合/工具调用未重测；历史 `usage.jsonl` 旧 `served` 行不回溯。
+
 ## 0.1.11 本地打磨 r4 — 2026-12-17（未发布）
 
 第四轮回显归一：上游会把 `deepseek-v4.1-flash` 响应 `model` 回显成 `deepseek-ai/...` 上游池标签，

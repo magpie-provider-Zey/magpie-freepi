@@ -84,9 +84,15 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
 - `config` 与 `provider.models` 共用同一个目录 store：读到过线上目录后，config 用进程内最近一次成功快照；重载后首次为空时回退静态表。
 - 能力字段：每模型 `context` / `output` / `efforts` 若目录提供则采用，否则按 CLI 固定 **context 200000 / output 32768** 回退，`capabilities.efforts` 为空数组（目录未提供，不臆造 variants）。
   工具由 agent 统一提供，cost 全 0（真正的成本是 credits）。
+- 公开模型 id 与上游 raw id 分开：`deepseek-v4.1-flash-1214` 是 Magpie 显示与路由的公开 id，
+  `api.id` 仍为上游 `deepseek-v4.1-flash`（静态表与动态目录都经 `PUBLIC_MODEL_IDS` 映射）；
+  两者差异只用于内部映射，模型显示名取公开名 `DeepSeek V4.1 Flash 1214`。
+- 显示名由 `PUBLIC_MODEL_NAMES` 统一规范（`GLM-5.3-Flash`、`Kimi K3.1 Pro`、`Amazon Ergo 1.0`、
+  `DeepSeek V4.1 Flash 1017 Ultrafast` 等），并确保每个显示名的字母数字都包含公开 id，避免宿主在名称旁
+  打印 raw id；目录的 `section` / `note` 仍只在没有规范名时拼入显示名。
 - input 模态不照抄 CLI 的 `["text"]`：CLI 的 agent 走单独的 vision 工具，
   把模型请求固定成 text；magpie 直接透传图片，所以按实测/站点详情页标：
-  `deepseek-v4.1-flash` / `glm-5.3-flash` / `kimi-k3.1-pro` / `mimo-v2.6-flash`
+  `deepseek-v4.1-flash-1214`（上游 `deepseek-v4.1-flash`） / `glm-5.3-flash` / `kimi-k3.1-pro` / `mimo-v2.6-flash`
   支持图片。
 - `display_name` 可能带前导装饰符（如 `✨`）与 `· Free Unlimited: limited time`、`· ~Nx usage`、
   `· unavailable` 等后缀。插件清掉前导装饰符和后缀，再把 `section` / `note` 拼回名字。
@@ -95,9 +101,10 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
 ## 对话转发
 
 - 200 的成功响应：流式走 SSE 安全网，非流式 JSON 仅在已知回声时重写 `model`；其它内容原样。
+  - 请求模型先经 `apiModelIdOf` 映射到上游 raw id 再发出（公开 `deepseek-v4.1-flash-1214` → raw `deepseek-v4.1-flash`，旧的 raw 请求继续兼容）。
   - 已知回声包括：已知假标签（`deepseek-v4-flash-202605`）、已知后端/上游池标签
-    （`deepseek-ai/deepseek-v4.1-flash-1214`、`deepseek-ai/deepseek-v41-flash-1017`、`deepseek/deepseek-v4.1-flash-1214`、
-    `deepseek-v4.1-flash-1214` → `deepseek-v4.1-flash`；`glm5.3flash` → `glm-5.3-flash`）、以及 `freepi/<请求模型>` 等价回声；
+    （`deepseek-ai/deepseek-v4.1-flash-1214`、`deepseek-ai/deepseek-v41-flash-1017`、`deepseek/deepseek-v4.1-flash-1214`
+    → `deepseek-v4.1-flash-1214`；`glm5.3flash` → `glm-5.3-flash`）、请求等价回声（公开 id / raw `deepseek-v4.1-flash` / 对应 `freepi/<模型>` → 公开 id）；
     未知 `model` 原样透传，不掩盖真实换模型。
   - SSE 逐行跨 chunk 保留 LF/CRLF 与空行；`data: [DONE]` 缺失时在 EOF 补齐，收到后立刻停止读取并取消上游；
     `reasoning_content` 与 `reasoning` 双向补写（空值才补，已有不同值不覆盖）。

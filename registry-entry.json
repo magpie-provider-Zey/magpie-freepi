@@ -1,6 +1,6 @@
 {
-  "package": "@baijiu666/magpie-freepi",
-  "name": "magpie-FreePI",
+  "package": "magpie-freepi",
+  "name": "magpie-freepi",
   "providers": [
     "freepi"
   ],

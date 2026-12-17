@@ -1,4 +1,4 @@
-import { CLIENT_VERSION, modelEntry, modelsForConfig } from "./provider.mjs"
+import { CLIENT_VERSION, PUBLIC_MODEL_IDS, modelEntry, modelsForConfig, publicModelIdOf } from "./provider.mjs"
 import { tokenOf } from "./auth.mjs"
 import { messageOfBody } from "./errors.mjs"
 import { redactText } from "./redact.mjs"
@@ -83,6 +83,8 @@ function stringList(value) {
 export function entryFromCatalog(model, { defaultId } = {}) {
   const id = String(model?.id ?? "").trim()
   if (!id || model?.unavailable === true) return null
+  const publicId = publicModelIdOf(id)
+  const mappedName = PUBLIC_MODEL_IDS[id]?.name
 
   const free = model?.free === true
   const usage = model?.usage_x === null || model?.usage_x === undefined
@@ -96,10 +98,10 @@ export function entryFromCatalog(model, { defaultId } = {}) {
 
   return modelEntry({
     id,
-    name: catalogName(model),
+    name: mappedName ?? catalogName(model),
     free,
     rate: free || !usage ? undefined : `x${usage}`,
-    default: id === defaultId,
+    default: publicId === publicModelIdOf(defaultId),
     ...(context ? { context } : {}),
     ...(output ? { output } : {}),
     ...(efforts ? { efforts } : {}),

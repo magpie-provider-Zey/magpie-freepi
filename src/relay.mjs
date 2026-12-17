@@ -4,7 +4,9 @@ import {
   PROVIDER,
   STREAM_FIRST_CHUNK_TIMEOUT_MS,
   STREAM_IDLE_TIMEOUT_MS,
+  apiModelIdOf,
   modelsForProvider,
+  publicModelIdOf,
   stripModelPrefix,
 } from "./provider.mjs"
 import {
@@ -251,8 +253,9 @@ export function createRelay({
     }
 
     const rawModel = body?.model
-    const requested = String(rawModel ?? "").trim()
-    const model = stripModelPrefix(requested)
+    const requested = stripModelPrefix(String(rawModel ?? "").trim())
+    const publicModel = publicModelIdOf(requested)
+    const model = apiModelIdOf(requested)
     if (!model) return errorResponse(400, CODES.invalidRequest, "请求里没有 model")
     if (rawModel !== model) body.model = model
     const bodyText = rawModel === model ? text : JSON.stringify(body)
@@ -286,7 +289,7 @@ export function createRelay({
     if (!turnId) turnId = newTurnId()
 
     try {
-      return await send({ auth, token, bodyText, stream, signal, turnId, model })
+      return await send({ auth, token, bodyText, stream, signal, turnId, model: publicModel })
     } catch (error) {
       const err = asApiError(error)
       return errorResponse(err.status || 502, err.code || CODES.upstreamError, err.message)

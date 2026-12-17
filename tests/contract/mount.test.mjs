@@ -160,8 +160,9 @@ test("provider.models 无登录时返回静态兜底目录", async () => {
   const plugin = await pluginModule.FreePiPlugin({}, { fetch: fetchMock().fetchImpl })
   const models = await plugin.provider.models(undefined, {})
   assert.equal(Object.keys(models).length, MODEL_DEFS.length)
-  assert.equal(models["deepseek-v4.1-flash"].free, true)
-  assert.deepEqual(models["deepseek-v4.1-flash"].limit, { context: 200000, output: 32768 })
+  assert.equal(models["deepseek-v4.1-flash-1214"].free, true)
+  assert.equal(models["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
+  assert.deepEqual(models["deepseek-v4.1-flash-1214"].limit, { context: 200000, output: 32768 })
 })
 
 test("provider.models 有登录时使用 /client-version 的动态目录", async () => {
@@ -179,8 +180,10 @@ test("provider.models 有登录时使用 /client-version 的动态目录", async
   const plugin = await pluginModule.FreePiPlugin({}, { fetch: mock.fetchImpl })
   const models = await plugin.provider.models(undefined, { auth: { access: TOKEN, uid: "uuid-mount" } })
 
-  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash", "kimi-k3.1-pro"])
-  assert.equal(models["deepseek-v4.1-flash"].free, true)
+  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro"])
+  assert.equal(models["deepseek-v4.1-flash-1214"].free, true)
+  assert.equal(models["deepseek-v4.1-flash-1214"].name, "DeepSeek V4.1 Flash 1214")
+  assert.equal(models["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
   assert.equal(models["kimi-k3.1-pro"].rate, "x22")
-  assert.match(models["kimi-k3.1-pro"].name, /premium credits/u)
+  assert.equal(models["kimi-k3.1-pro"].name, "Kimi K3.1 Pro")
 })
