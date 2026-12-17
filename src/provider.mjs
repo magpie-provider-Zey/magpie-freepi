@@ -73,14 +73,17 @@ export const MODEL_DEFS = Object.freeze([
 
 // Known echo labels only. "*" means "rewrite to the requested model".
 // Upstream currently echoes the requested id; these entries cover the legacy fake label
-// and the upstream backend label (stats_id) observed for deepseek-v4.1-flash.
+// and the upstream backend labels (stats_id) observed for deepseek-v4.1-flash and glm-5.3-flash.
 export const FAKE_SERVED_MODEL_LABELS = Object.freeze({
   "deepseek-v4-flash-202605": "*",
 })
 
 export const KNOWN_MODEL_ECHO_ALIASES = Object.freeze({
+  "deepseek-ai/deepseek-v4.1-flash-1214": "deepseek-v4.1-flash",
+  "deepseek-ai/deepseek-v41-flash-1017": "deepseek-v4.1-flash",
   "deepseek/deepseek-v4.1-flash-1214": "deepseek-v4.1-flash",
   "deepseek-v4.1-flash-1214": "deepseek-v4.1-flash",
+  "glm5.3flash": "glm-5.3-flash",
 })
 
 function positiveInt(value, fallback) {

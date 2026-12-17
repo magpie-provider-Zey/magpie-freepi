@@ -113,6 +113,36 @@ test("relay non-stream JSON: known echo rewritten; unknown JSON keeps original R
   assert.deepEqual(await unknownRes.json(), unknownBody)
 })
 
+test("relay: deepseek-ai vendor echo normalized in both SSE and JSON responses; real swap untouched", async () => {
+  const vendor = "deepseek-ai/deepseek-v4.1-flash-1214"
+  const streamUpstream = sseResponse([
+    `data: {"model":"${vendor}","choices":[{"delta":{"content":"hi"}}]}\n\n`,
+    "data: [DONE]\n\n",
+  ])
+  const streamRes = await relayFor(clientFrom([streamUpstream]))(CHAT_URL, chatInit({
+    model: "freepi/deepseek-v4.1-flash",
+    messages: [{ role: "user", content: "hi" }],
+    stream: true,
+  }))
+  assert.equal(streamRes.status, 200)
+  const streamText = await streamRes.text()
+  assert.equal(streamText.includes(vendor), false)
+  assert.equal(JSON.parse(streamText.split("\n")[0].slice(6)).model, "deepseek-v4.1-flash")
+
+  const jsonRes = await relayFor(clientFrom([json({ model: vendor, choices: [{ message: { content: "pong" } }] })]))(
+    CHAT_URL,
+    chatInit({ model: "deepseek-v4.1-flash", messages: [] }),
+  )
+  assert.equal(jsonRes.status, 200)
+  assert.equal((await jsonRes.json()).model, "deepseek-v4.1-flash")
+
+  const swapRes = await relayFor(clientFrom([json({ model: "deepseek-v4.1-flash", choices: [] })]))(
+    CHAT_URL,
+    chatInit({ model: "glm-5.3-flash", messages: [] }),
+  )
+  assert.equal((await swapRes.json()).model, "deepseek-v4.1-flash", "real swap stays visible")
+})
+
 test("relay SSE: first-chunk timeout produces error frame + DONE instead of hanging", async () => {
   const hanging = new Response(new ReadableStream({
     pull() {

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.11 本地打磨 r4 — 2026-12-17（未发布）
+
+第四轮回显归一：上游会把 `deepseek-v4.1-flash` 响应 `model` 回显成 `deepseek-ai/...` 上游池标签，
+`glm-5.3-flash` 回显成 `glm5.3flash`，magpie 会把该值记为 `usage.jsonl` 的 `served`：
+
+- 回声别名：`src/provider.mjs` 的 `KNOWN_MODEL_ECHO_ALIASES` 新增 `deepseek-ai/deepseek-v4.1-flash-1214`、
+  `deepseek-ai/deepseek-v41-flash-1017` → `deepseek-v4.1-flash`，`glm5.3flash` → `glm-5.3-flash`；
+  `src/echo-model.mjs` 的 `ECHO_LABELS` 由该表键生成，SSE 与 JSON 两条重写路径自动生效。
+  仅收录 usage 有证据的等价标签，未知标签与真实换模型（如请求 `glm-5.3-flash` 回 `deepseek-v4.1-flash`）继续透传。
+- 测试：`tests/unit/echo-model.test.mjs` 与 `tests/contract/relay-resilience.test.mjs` 新增 deepseek-ai 变体、
+  `glm5.3flash` 的 JSON/SSE 改写与真实换模型透传断言；离线测试 138 → 141 个。
+- 文档：`docs/protocol.md` 已知回声列表、`AGENTS.md` 测试数、README 功能与已知限制同步。
+- 未验证：未 reload magpie 宿主、未发真实上游请求；宿主把响应 `model` 写入 `usage.jsonl` 的链路未在运行中复测；
+  历史 `usage.jsonl` 已落盘的 raw `served` 行不回溯改写。
+
 ## 0.1.11 本地打磨 r2 — 2026-12-17（未发布）
 
 对标 marvis 独立插件与 bohr 私有分支的第二轮打磨：

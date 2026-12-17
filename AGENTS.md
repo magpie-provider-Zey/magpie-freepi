@@ -6,7 +6,7 @@
 ## 命令
 
 ```bash
-npm test          # 138 个离线测试（tests/unit + tests/contract）
+npm test          # 141 个离线测试（tests/unit + tests/contract）
 npm run check     # 形状 / 选项 / 文档事实 / 无本机路径检查
 npm run doctor    # 只读体检（登录态 / 版本 / 目录 / 广告状态，不发广告或对话）
 npm run probe     # 真机探测（花少量额度）

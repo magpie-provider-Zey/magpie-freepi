@@ -95,8 +95,10 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
 ## 对话转发
 
 - 200 的成功响应：流式走 SSE 安全网，非流式 JSON 仅在已知回声时重写 `model`；其它内容原样。
-  - 已知回声包括：已知假标签（`deepseek-v4-flash-202605`）、已知后端标签（`deepseek/deepseek-v4.1-flash-1214`、
-    `deepseek-v4.1-flash-1214`）、以及 `freepi/<请求模型>` 等价回声；未知 `model` 原样透传，不掩盖真实换模型。
+  - 已知回声包括：已知假标签（`deepseek-v4-flash-202605`）、已知后端/上游池标签
+    （`deepseek-ai/deepseek-v4.1-flash-1214`、`deepseek-ai/deepseek-v41-flash-1017`、`deepseek/deepseek-v4.1-flash-1214`、
+    `deepseek-v4.1-flash-1214` → `deepseek-v4.1-flash`；`glm5.3flash` → `glm-5.3-flash`）、以及 `freepi/<请求模型>` 等价回声；
+    未知 `model` 原样透传，不掩盖真实换模型。
   - SSE 逐行跨 chunk 保留 LF/CRLF 与空行；`data: [DONE]` 缺失时在 EOF 补齐，收到后立刻停止读取并取消上游；
     `reasoning_content` 与 `reasoning` 双向补写（空值才补，已有不同值不覆盖）。
   - 流式不使用 600 秒总超时：连接阶段用首包超时（默认 60 秒），读取阶段用首包/空闲超时（默认 60s / 300s），
