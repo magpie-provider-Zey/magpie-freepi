@@ -82,7 +82,11 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
 - 静态兜底 `MODEL_DEFS` 与 2026-12-17 的可用模型一致（**32 个**）。
   `free=true` 只给 Free Unlimited 的 3 个；`rate` 是官方 `usage_x`。
 - `config` 与 `provider.models` 共用同一个目录 store：读到过线上目录后，config 用进程内最近一次成功快照；重载后首次为空时回退静态表。
-- 能力字段：每模型 `context` / `output` / `efforts` 若目录提供则采用，否则按 CLI 固定 **context 200000 / output 32768** 回退，`capabilities.efforts` 为空数组（目录未提供，不臆造 variants）。
+- 能力字段：每模型 `context` / `output` 取核实值：`MODEL_LIMITS`（2026-12-18 `freepi.ai/models/compare.md`，并用 `/client-version` 的 `stats_id` 在 OpenRouter `/api/v1/models` 复核）20 条；目录若提供
+  `context_window` / `context_length` / `max_input_tokens` / `context` / `max_output_tokens` / `max_tokens` 则优先于静态表（非正值跳过，继续看后面的字段）。真实上下文 >= 1,000,000 的 17 个模型统一写
+  `limit.context = 1,000,000`（不写 1,048,576/1,050,000，避免前端 `ctxShort` 显示 1.0M/1.1M），不加上下文 tag；<1M 的 3 个保留真实上下文并带 K 值 tag：
+  `gpt-oss-20b` 131K、`ling-3.0-flash` 262K、`solar-pro-4` 524K（已有其他 tag 时合并为 `K值 · 原tag`，总长 <= 16 字；无上下文 tag 时原 tag 也截到 16 字，截断按码点进行不拆代理对）。其余 12 个没有公开上下文/输出值的模型省略 `limit` 不猜
+  （CLI 的 200000/32768 是压缩预算，不是真实窗口）。`capabilities.efforts` 为空数组（目录未提供，不臆造 variants）。
   工具由 agent 统一提供，cost 全 0（真正的成本是 credits）。
 - 公开模型 id 与上游 raw id 分开：`deepseek-v4.1-flash-1214` 是 Magpie 显示与路由的公开 id，
   `api.id` 仍为上游 `deepseek-v4.1-flash`（静态表与动态目录都经 `PUBLIC_MODEL_IDS` 映射）；
@@ -99,22 +103,25 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
 - 目录缓存过期后先返回旧表，后台刷新；刷新失败仍用旧表。
 - 按账号权限筛选模型（`src/availability.mjs`）：`/client-version` 每条模型带 `access`：
   `free_unlimited`（3 条）、`free`（6 条）、`premium_only`（23 条）。插件读只读 `/me`（60 秒缓存，
-  不发广告、不发对话）取 `premium_credits`、`credit_usd`、`subscription`、`active_perks`：
-  - `free_unlimited` 与 `free` 始终显示；
+  不发广告、不发对话）取 `remaining_credits_today`、`bonus_credits`、`regular_wallet_credits`、`credit_usd`、
+  `premium_credits`、`active_perks`：
+  - `free_unlimited` 始终显示（每日额度用完后仍可走闲时容量）；
+  - `free` 在今日额度未耗尽（`remaining_credits_today > 0`）或仍有 `bonus_credits` / `regular_wallet_credits` /
+    `credit_usd` 余额时显示；账号已知且 `remaining_credits_today <= 0` 且上述余额都 <= 0 时隐藏（premium credits 不垫付 `free` 模型）；
   - `premium_only` 只有 `premium_credits > 0`（或有覆盖该模型且未过期的 active perk）才显示；
-    旧服务端没有 `premium_credits` 时退回看 `credit_usd > 0` 或有效 `subscription`；
-  - 未登录/读 `/me` 失败时只显示 9 个免费模型，不列 premium_only。
+    旧服务端缺 `premium_credits` 时保守隐藏，不凭 `credit_usd` / `subscription` 放宽；
+  - 未登录/读 `/me` 失败时只显示 9 个免费模型，不列 premium_only；
+  - 过滤结果为空时回退原目录（仍剥离内部 `access`），保证模型列表不为空；
   - 输出顺序：`free_unlimited` → `free` → `premium_only`，同组保持目录顺序；内部 `access` 字段不返回给宿主，
-    也不给模型加 `tag`。`config.models`、`provider.models`、`/v1/models` 用同一套筛选。
+    不贴可用性标签（<1M 模型带上下文 K tag）。`config.models`、`provider.models`、`/v1/models` 用同一套筛选。
 
 ## 对话转发
 
-- 200 的成功响应：流式走 SSE 安全网，非流式 JSON 仅在已知回声时重写 `model`；其它内容原样。
+- 所有 2xx 成功响应：流式走 SSE 安全网，非流式尝试解析 JSON 并改写 `model`；`model` 无条件改写为请求的公开模型 id
+  （`publicModelIdOf(requested)`，未知 raw id、`deepseek-ai/...` 等上游池标签、旧假标签与真实换模型都不透传；旧 raw 请求也归一公开 id），
+  保证响应 `model` 与 `usage.jsonl` 的 `served` 跟请求的公开 id 一致。
   - 请求模型先经 `apiModelIdOf` 映射到上游 raw id 再发出（公开 `deepseek-v4.1-flash-1214` → raw `deepseek-v4.1-flash`，旧的 raw 请求继续兼容）。
-  - 已知回声包括：已知假标签（`deepseek-v4-flash-202605`）、已知后端/上游池标签
-    （`deepseek-ai/deepseek-v4.1-flash-1214`、`deepseek-ai/deepseek-v41-flash-1017`、`deepseek/deepseek-v4.1-flash-1214`
-    → `deepseek-v4.1-flash-1214`；`glm5.3flash` → `glm-5.3-flash`）、请求等价回声（公开 id / raw `deepseek-v4.1-flash` / 对应 `freepi/<模型>` → 公开 id）；
-    未知 `model` 原样透传，不掩盖真实换模型。
+  - 非流式 2xx 即使 `content-type` 不是 JSON（缺失或 `text/plain` 等）也尝试按 JSON 解析并改写；非 JSON 原样返回。
   - SSE 逐行跨 chunk 保留 LF/CRLF 与空行；`data: [DONE]` 缺失时在 EOF 补齐，收到后立刻停止读取并取消上游；
     `reasoning_content` 与 `reasoning` 双向补写（空值才补，已有不同值不覆盖）。
   - 流式不使用 600 秒总超时：连接阶段用首包超时（默认 60 秒），读取阶段用首包/空闲超时（默认 60s / 300s），

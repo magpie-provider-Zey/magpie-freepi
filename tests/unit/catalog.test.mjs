@@ -3,13 +3,16 @@ import assert from "node:assert/strict"
 
 import {
   API_MODEL_IDS,
-  CLI_CONTEXT_WINDOW,
   CLIENT_VERSION,
-  CLI_MAX_OUTPUT,
+  CONTEXT_NORMALIZED_LIMIT,
   MODEL_DEFS,
   MODEL_INPUTS,
+  MODEL_LIMITS,
+  MODEL_TAG_MAX_LENGTH,
   PUBLIC_MODEL_IDS,
   apiModelIdOf,
+  mergeModelTag,
+  modelEntry,
   modelsForConfig,
   modelsForProvider,
   publicModelIdOf,
@@ -42,13 +45,136 @@ test("free 只给官方 Free Unlimited 的 3 个，其余带 usage_x 倍率", ()
   }
 })
 
-test("上下文/输出/reasoning/工具按 CLI；输入模态按 MODEL_INPUTS", () => {
+test("上下文/输出：>=1M 统一 1,000,000 且无 tag；<1M 保留真实值并带 K tag；未核实不写 limit", () => {
+  const MILLION_IDS = [
+    "deepseek-v4.1-flash-1214",
+    "glm-5.3-flash",
+    "amazon-ergo-1.0",
+    "deepseek-v4-pro",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "glm-5.4",
+    "gpt-6.2-astra",
+    "gpt-6.3-astra",
+    "hy4-flash",
+    "inkling-2-mini",
+    "kimi-k3.1-pro",
+    "ling-3.1-flash",
+    "mimo-v2.6-flash",
+    "qwen3.7-flash",
+    "qwen4-35b-a3b",
+  ]
+  const SUB_MILLION = {
+    "gpt-oss-20b": { context: 131_072, output: 117_964, tag: "131K" },
+    "ling-3.0-flash": { context: 262_144, output: 32_768, tag: "262K" },
+    "solar-pro-4": { context: 524_288, output: 131_072, tag: "524K" },
+  }
+  const UNKNOWN_IDS = [
+    "particle",
+    "abliterated-large-flash",
+    "abliterated-large-v2",
+    "deepseek-v4.1-flash-1017-ultrafast",
+    "deepseek-v4.1-flash-abliterated",
+    "gemma-4-uncensored",
+    "glm-4.7-flash-heretic",
+    "qwen3.5-35b-darkbloom",
+    "qwen3.6-plus-uncensored",
+    "solar-mini-4",
+    "ultra-ultra-fast-credits",
+    "uncensored-1.2",
+  ]
+  const models = modelsForProvider()
+  assert.equal(MILLION_IDS.length + Object.keys(SUB_MILLION).length + UNKNOWN_IDS.length, MODEL_DEFS.length)
+  assert.equal(Object.keys(MODEL_LIMITS).length, 20)
+
+  for (const id of MILLION_IDS) {
+    const model = models[id]
+    assert.equal(model.limit.context, CONTEXT_NORMALIZED_LIMIT, id)
+    assert.equal(model.limit.context, 1_000_000, id)
+    assert.equal(model.limit.output, MODEL_LIMITS[model.api.id].output, id)
+    assert.equal("tag" in model, false, `${id} 满 1M 不加上下文 tag`)
+  }
+  for (const [id, expected] of Object.entries(SUB_MILLION)) {
+    const model = models[id]
+    assert.deepEqual(model.limit, { context: expected.context, output: expected.output }, id)
+    assert.equal(model.tag, expected.tag, id)
+    assert.ok(model.tag.length <= MODEL_TAG_MAX_LENGTH, id)
+  }
+  for (const id of UNKNOWN_IDS) {
+    const model = models[id]
+    assert.equal("limit" in model, false, `${id} 未核实不应写 limit`)
+    assert.equal("tag" in model, false, `${id} 未核实不应带上下文 tag`)
+  }
+})
+
+test("modelEntry：1M 归一、K 值 tag 与已有 tag 合并（<=16 字）", () => {
+  const million = modelEntry({ id: "x-million", name: "X Million", context: 1_048_576, output: 393_216 })
+  assert.deepEqual(million.limit, { context: 1_000_000, output: 393_216 })
+  assert.equal("tag" in million, false)
+  const overMillion = modelEntry({ id: "x-1050k", name: "X 1050K", context: 1_050_000, output: 128_000 })
+  assert.equal(overMillion.limit.context, 1_000_000)
+  assert.equal("tag" in overMillion, false)
+  const exactMillion = modelEntry({ id: "x-1m", name: "X 1M", context: 1_000_000 })
+  assert.deepEqual(exactMillion.limit, { context: 1_000_000 })
+  assert.equal("tag" in exactMillion, false)
+
+  for (const [context, tag] of [[131_072, "131K"], [262_144, "262K"], [524_288, "524K"], [259_000, "259K"], [400_000, "400K"], [116_000, "116K"], [40_000, "40K"]]) {
+    const entry = modelEntry({ id: `x-${context}`, name: `X ${context}`, context, output: 16_384 })
+    assert.deepEqual(entry.limit, { context, output: 16_384 })
+    assert.equal(entry.tag, tag)
+    assert.ok(entry.tag.length <= MODEL_TAG_MAX_LENGTH)
+  }
+
+  const merged = modelEntry({ id: "x-merge", name: "X Merge", context: 131_072, tag: "Free" })
+  assert.equal(merged.tag, "131K · Free")
+  const longMerge = modelEntry({ id: "x-long", name: "X Long", context: 131_072, tag: "超长标签一二三四五六七八九十" })
+  assert.ok(longMerge.tag.length <= MODEL_TAG_MAX_LENGTH, longMerge.tag)
+  assert.ok(longMerge.tag.startsWith("131K · "))
+  assert.equal(mergeModelTag("131K", "Free"), "131K · Free")
+  assert.equal(mergeModelTag("131K", "131K"), "131K")
+  assert.equal(mergeModelTag("", "Free"), "Free")
+  assert.equal(mergeModelTag("131K", ""), "131K")
+
+  // 无上下文 tag 时原 tag 也限制到 16 字，且不拆代理对。
+  const longPlain = mergeModelTag("", "超长标签一二三四五六七八九十甲乙丙")
+  assert.equal(longPlain.length <= MODEL_TAG_MAX_LENGTH, true, longPlain)
+  assert.equal(longPlain, "超长标签一二三四五六七八九十甲乙丙…".slice(0, 15) + "…")
+  assert.equal(mergeModelTag("", "Free"), "Free", "16 字以内的原 tag 原样保留")
+  const sixteen = "1234567890123456"
+  assert.equal(mergeModelTag("", sixteen), sixteen)
+  assert.equal(mergeModelTag("", `${sixteen}7`), `${sixteen.slice(0, 15)}…`)
+  const emojiPlain = mergeModelTag("", "abcdefghijklmno😀xyz")
+  assert.equal(emojiPlain.length <= MODEL_TAG_MAX_LENGTH, true, emojiPlain)
+  assert.equal(emojiPlain, "abcdefghijklmno…", "第 16 位是代理对时整对丢弃，不产生孤立代理")
+  assert.equal(/[\uD800-\uDFFF]/u.test(emojiPlain.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/gu, "")), false)
+  const emojiEntry = modelEntry({ id: "x-emoji", name: "X Emoji", tag: "abcdefghijklmno😀xyz" })
+  assert.equal(emojiEntry.tag, "abcdefghijklmno…")
+  assert.equal("limit" in emojiEntry, false)
+
+  // 合并截断也不拆代理对，总长 <= 16。
+  const emojiMerge = mergeModelTag("131K", "ab😀😀😀😀😀😀😀😀")
+  assert.equal(emojiMerge.length <= MODEL_TAG_MAX_LENGTH, true, emojiMerge)
+  assert.equal(emojiMerge, "131K · ab😀😀😀…")
+  assert.equal([...emojiMerge].every((char) => !/[\uD800-\uDFFF]/u.test(char)), true)
+  assert.equal(mergeModelTag("131K", "abcdefghijkl"), "131K · abcdefgh…", "截断后总长恰好 16 位")
+
+  const millionTagged = modelEntry({ id: "x-m-tagged", name: "X M Tagged", context: 1_048_576, tag: "Free" })
+  assert.equal(millionTagged.tag, "Free", ">=1M 不新加上下文 tag，原 tag 保留")
+  const unknown = modelEntry({ id: "x-unknown", name: "X Unknown" })
+  assert.equal("limit" in unknown, false)
+  assert.equal("tag" in unknown, false)
+  const unknownTagged = modelEntry({ id: "x-unknown-tag", name: "X Unknown Tag", tag: "Free" })
+  assert.equal(unknownTagged.tag, "Free")
+  assert.equal("limit" in unknownTagged, false)
+})
+
+test("reasoning/工具/模态/cost 保持既有规则", () => {
   for (const [id, model] of Object.entries(modelsForProvider())) {
     const inputs = MODEL_INPUTS[model.api.id] ?? ["text"]
     const attachment = inputs.some((inputModality) => inputModality !== "text")
     assert.equal(model.id, id)
     assert.equal(apiModelIdOf(id), model.api.id)
-    assert.deepEqual(model.limit, { context: CLI_CONTEXT_WINDOW, output: CLI_MAX_OUTPUT }, id)
     assert.deepEqual(model.modalities.input, inputs, id)
     assert.equal(model.capabilities.input.image, inputs.includes("image"), id)
     assert.equal(model.capabilities.attachment, attachment, id)

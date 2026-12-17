@@ -12,16 +12,18 @@
 ## 本地修改（相对上游 0.1.11）
 
 - `CLIENT_VERSION` 由 `0.6.23` 升到 `0.6.36`（服务端最低要求 0.6.28）。
-- 模型兜底表同步 2026-12-17 线上 `/client-version` 的 32 个可用模型。
-- 新增回显重写与 SSE 安全网（模型只重写已知回声、reasoning 双写、`[DONE]` 补齐/停读、首包/空闲超时）；
+- 模型兜底表同步 2026-12-17 线上 `/client-version` 的 32 个可用模型；上下文/输出取 2026-12-18 核实的
+  `MODEL_LIMITS`（`freepi.ai/models/compare.md` + OpenRouter `stats_id` 复核）：>=1M 的 17 个统一写 `1,000,000`
+  且不加上下文 tag，<1M 的 3 个保留真实值并带 K 值 tag（131K/262K/524K），其余 12 个省略 `limit` 不猜。
+- 新增回显重写与 SSE 安全网（所有 2xx 响应的 `model` 统一改写为请求的公开模型 id，reasoning 双写、`[DONE]` 补齐/停读、首包/空闲超时）；
   第五轮把公开模型 id 与上游 raw id 分开：公开 `deepseek-v4.1-flash-1214`、`api.id` 为 `deepseek-v4.1-flash`，
-  请求转发公开→raw，回声归一（含 `deepseek-ai/deepseek-v4.1-flash-1214`、`deepseek-ai/deepseek-v41-flash-1017`、
-  `deepseek/deepseek-v4.1-flash-1214`、raw `deepseek-v4.1-flash`）→ 公开 id，`glm5.3flash` → `glm-5.3-flash`，
-  未知标签与真实换模型仍透传；显示名统一规范（`GLM-5.3-Flash`、`Kimi K3.1 Pro`、`Amazon Ergo 1.0`、
+  请求转发公开→raw，响应 `model` 无条件归一为请求的公开 id（旧 raw 请求也归一公开 id，未知 raw id / 厂商池标签 / 真实换模型不再透传）；
+  显示名统一规范（`GLM-5.3-Flash`、`Kimi K3.1 Pro`、`Amazon Ergo 1.0`、
   `DeepSeek V4.1 Flash 1017 Ultrafast` 等），所有显示名都包含公开 id 字母数字。
 - 按账号权限筛选模型：`src/availability.mjs` 按目录 `access`（free_unlimited/free/premium_only）和只读 `/me`
-  （60 秒缓存，不触发广告/对话）的 `premium_credits`/active perks 过滤模型；免费账号只看到 9 个免费模型，
-  有 premium credits 的账号看到全部 32 个；不添加标签，顺序为免费无限 → 免费额度 → premium credits。
+  （60 秒缓存，不触发广告/对话）的 `premium_credits`/active perks 过滤模型；免费 `free` 模型在每日额度与
+  bonus/钱包余额都耗尽时隐藏，`free_unlimited` 始终保留，过滤为空时回退原目录；免费账号只看到 9 个免费模型，
+  有 premium credits 的账号看到全部 32 个；不贴可用性标签（<1M 模型带上下文 K tag），顺序为免费无限 → 免费额度 → premium credits。
 - 新增错误分类中文 hint、文本脱敏、按账号广告/对话节流与 402/403/429 短冷却。
 - 新增 `ads_keepalive` 插件选项、只读钩子不再触发广告、共享目录来源、doctor/CI/测试分层与文档修正；
   仓库改为 `magpie-freepi` 私有包名并移除会发布到公共 npm 的 publish workflow。

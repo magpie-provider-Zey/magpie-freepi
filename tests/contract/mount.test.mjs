@@ -165,7 +165,12 @@ test("provider.models 无登录时只返回免费模型（不列 premium_only）
   assert.equal(models["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
   assert.equal("tag" in models["deepseek-v4.1-flash-1214"], false)
   assert.equal("access" in models["deepseek-v4.1-flash-1214"], false)
-  assert.deepEqual(models["deepseek-v4.1-flash-1214"].limit, { context: 200000, output: 32768 })
+  assert.deepEqual(models["deepseek-v4.1-flash-1214"].limit, { context: 1_000_000, output: 393216 })
+  assert.equal(models["gpt-oss-20b"].tag, "131K")
+  assert.deepEqual(models["gpt-oss-20b"].limit, { context: 131072, output: 117964 })
+  assert.equal(models["ling-3.0-flash"].tag, "262K")
+  assert.equal("limit" in models.particle, false, "particle 未核实上下文，不写 limit")
+  assert.equal("tag" in models.particle, false)
   assert.equal("kimi-k3.1-pro" in models, false)
 })
 
@@ -198,6 +203,7 @@ test("provider.models 有登录时使用 /client-version 的动态目录并按�
   assert.equal(models["deepseek-v4.1-flash-1214"].name, "DeepSeek V4.1 Flash 1214")
   assert.equal(models["deepseek-v4.1-flash-1214"].api.id, "deepseek-v4.1-flash")
   assert.equal("tag" in models["deepseek-v4.1-flash-1214"], false)
+  assert.deepEqual(models["deepseek-v4.1-flash-1214"].limit, { context: 1_000_000, output: 393216 })
   assert.equal("kimi-k3.1-pro" in models, false)
 })
 
@@ -227,4 +233,59 @@ test("provider.models 对带 premium credits 的账号列出 premium_only 模型
   assert.equal(models["kimi-k3.1-pro"].name, "Kimi K3.1 Pro")
   assert.equal("tag" in models["kimi-k3.1-pro"], false)
   assert.equal("access" in models["kimi-k3.1-pro"], false)
+  assert.deepEqual(models["kimi-k3.1-pro"].limit, { context: 1_000_000, output: 693000 })
+  assert.equal("limit" in models.particle, false)
+})
+
+test("provider.models 额度与 bonus 耗尽时隐藏 free 模型", async () => {
+  const mock = fetchMock({
+    "https://api.freepi.ai/client-version": () => json({
+      min: "0.6.28",
+      latest: "0.6.36",
+      models: [
+        { id: "particle", display_name: "Particle-1", free: true, access: "free_unlimited" },
+        { id: "hy4-flash", display_name: "Hy4 Flash", free: false, access: "free", usage_x: "0.2" },
+        { id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro", free: false, access: "premium_only", usage_x: "15" },
+      ],
+    }),
+    "https://api.freepi.ai/me": () => json({
+      user_id: "uuid-empty",
+      handle: "999AAAXXX",
+      tier: "new",
+      allowance_credits: 4000,
+      remaining_credits_today: 0,
+      bonus_credits: 0,
+      premium_credits: 0,
+    }),
+  })
+  const plugin = await pluginModule.FreePiPlugin({}, { fetch: mock.fetchImpl })
+  const models = await plugin.provider.models(undefined, { auth: { access: TOKEN, uid: "uuid-empty" } })
+  assert.deepEqual(Object.keys(models), ["particle"])
+  assert.equal("hy4-flash" in models, false)
+})
+
+test("provider.models 过滤结果为空时回退原目录（剥离 access）", async () => {
+  const mock = fetchMock({
+    "https://api.freepi.ai/client-version": () => json({
+      min: "0.6.28",
+      latest: "0.6.36",
+      models: [
+        { id: "hy4-flash", display_name: "Hy4 Flash", free: false, access: "free", usage_x: "0.2" },
+        { id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro", free: false, access: "premium_only", usage_x: "15" },
+      ],
+    }),
+    "https://api.freepi.ai/me": () => json({
+      user_id: "uuid-empty2",
+      handle: "999AAAXXX",
+      tier: "new",
+      allowance_credits: 4000,
+      remaining_credits_today: 0,
+      bonus_credits: 0,
+      premium_credits: 0,
+    }),
+  })
+  const plugin = await pluginModule.FreePiPlugin({}, { fetch: mock.fetchImpl })
+  const models = await plugin.provider.models(undefined, { auth: { access: TOKEN, uid: "uuid-empty2" } })
+  assert.deepEqual(Object.keys(models), ["hy4-flash", "kimi-k3.1-pro"])
+  for (const model of Object.values(models)) assert.equal("access" in model, false)
 })

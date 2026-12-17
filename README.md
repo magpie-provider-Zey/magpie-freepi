@@ -6,7 +6,7 @@
 
 ### 免费的模型池也接进来：32 条目录自动同步，看广告保活维持免费额度，流式对话走 OpenAI 兼容 SSE。
 
-[![version](https://img.shields.io/badge/version-0.1.14-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.1.15-111111)](CHANGELOG.md)
 [![models](https://img.shields.io/badge/models-32-6ea8fe)](#模型目录)
 [![channel](https://img.shields.io/badge/channel-HTTP-2f81f7)](#通道)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
@@ -26,7 +26,7 @@
 
 - 入口：free-pi 的 OpenAI 兼容接口，模型目录来自 `/client-version`，用量来自 `/me`。
 - 模型目录：`config` 与 `provider.models` 共用同一份 `/client-version` 目录缓存；登录后跟随线上目录自动更新，目录拉不到时退回随包的 32 条静态表。
-- 流式对话：支持流式与非流式；成功响应经 SSE 安全网——只重写已知回声 `model`（`deepseek-v4-flash-202605` 假标签、`deepseek-ai/deepseek-v4.1-flash-1214` / `deepseek-ai/deepseek-v41-flash-1017` / `deepseek/deepseek-v4.1-flash-1214` / `deepseek-v4.1-flash` / `deepseek-v4.1-flash-1214` → `deepseek-v4.1-flash-1214`、`glm5.3flash` → `glm-5.3-flash`、`freepi/<模型>` 等价回声；未知与真实换模型透传）、`reasoning_content` ↔ `reasoning` 双写、缺 `[DONE]` 自动补齐、收到 `[DONE]` 立即停读，并有首包与空闲超时。
+- 流式对话：支持流式与非流式；所有 2xx 成功响应经安全网把 `model` 统一改写为请求的公开模型 id（上游 raw id、`deepseek-ai/...` 等厂商池标签与真实换模型都不透传，旧 raw 请求也归一公开 id），`reasoning_content` ↔ `reasoning` 双写、缺 `[DONE]` 自动补齐、收到 `[DONE]` 立即停读，并有首包与空闲超时。非流式 2xx 即使没有 json content-type 也会尝试解析 JSON 并改写。
 - 只读钩子（`loader` / `provider.models` / `usage`）不触发广告。
 - 同账号的广告与对话串行执行并带小幅抖动。
 - 非 2xx 错误保留状态码、`code` / `message` 与 `Retry-After`，只在 JSON 错误体追加中文 `hint`（`error.hint`）和 `x-freepi-error-kind` 头；插件不自动重试、不自动换号。
@@ -35,7 +35,7 @@
 
 ## 模型目录
 
-静态兜底表 `MODEL_DEFS` 对应 2026-12-17 线上 `/client-version` 的 32 条；运行时优先线上目录，默认模型取目录的 `default_model`（当前 `particle`）。
+静态兜底表 `MODEL_DEFS` 对应 2026-12-17 线上 `/client-version` 的 32 条；运行时优先线上目录，默认模型取目录的 `default_model`（当前 `particle`）。上下文/输出取 2026-12-18 核实的真实值。
 
 | 模型 id | 显示名 | 免费 | 倍率 | 输入 |
 |---|---|---|---|---|
@@ -72,22 +72,25 @@
 | `ultra-ultra-fast-credits` | Ultra Ultra Fast (credits) | 否 | x2.6 | 文本 |
 | `uncensored-1.2` | Uncensored 1.2 · Defense | 否 | x24 | 文本 |
 
-- 上下文 / 输出统一按 CLI 的保守值 **200,000 / 32,768**；`reasoning=true`、`toolcall=true`、cost 0。目录若提供 `context_window` / `max_output_tokens` / `reasoning_efforts` 才覆盖；当前目录不提供，所以 `capabilities.efforts` 为空数组、不生成 `variants`。
+- 上下文 / 输出取 2026-12-18 核实的真实值（来源 `freepi.ai/models/compare.md`，并用 `/client-version` 的 `stats_id` 在 OpenRouter 复核）：20 个有公开值的模型按实测写入；真实上下文 >= 1,000,000 的 17 个统一写 `limit.context = 1,000,000`（前端显示 1M，不写 1,048,576/1,050,000），不加上下文 tag；3 个不足 1M 的保留真实上下文并带 K 值 tag：`gpt-oss-20b` 131K、`ling-3.0-flash` 262K、`solar-pro-4` 524K（已有其他 tag 时合并为 `K值 · 原tag`，总长不超过 16 字；无上下文 tag 时原 tag 也截到 16 字，按码点截断不拆代理对）。其余 12 个没有公开上下文/输出值，省略 `limit` 不猜（CLI 的 200000/32768 是压缩预算，不是真实窗口）。目录若提供 `context_window` / `context_length` / `max_input_tokens` / `max_output_tokens` / `reasoning_efforts` 则优先于静态表；当前目录不提供，所以 `capabilities.efforts` 为空数组、不生成 `variants`。`reasoning=true`、`toolcall=true`、cost 0。
 - 输入模态按 `MODEL_INPUTS` 标出 4 个多模态模型（`deepseek-v4.1-flash-1214`、`glm-5.3-flash`、`kimi-k3.1-pro`、`mimo-v2.6-flash`）；CLI 自己走 vision 工具所以 CLI 配置写 text-only，magpie 直接透传图片。
 - 公开模型 id 与上游 raw id 分开：`deepseek-v4.1-flash-1214` 是 Magpie 显示/路由的 id，`api.id` 仍是上游 `deepseek-v4.1-flash`；请求转发自动把公开 id 映射回 raw id，旧的 `freepi/deepseek-v4.1-flash` 请求仍兼容。
 - 显示名统一清理为规范名（如 `GLM-5.3-Flash`、`Kimi K3.1 Pro`、`Amazon Ergo 1.0`、`DeepSeek V4.1 Flash 1017 Ultrafast`），所有显示名的字母数字都包含对应公开 id，Magpie UI 不再在名称旁打印 raw id；`Kimi K3.1 Pro` 仍走 premium credits（x15）。
 
 ### 按账号权限显示模型
 
-上游目录每个模型带 `access` 字段，插件按当前账号的权限筛选模型列表，不再给每个模型贴标签：
+上游目录每个模型带 `access` 字段，插件按当前账号的权限与额度筛选模型列表，不贴可用性标签（只有 <1M 模型带上下文 K tag）：
 
 | `access` | 数量 | 谁能看到 |
 |---|---:|---|
 | `free_unlimited` | 3 | 所有账号（Particle-1、DeepSeek V4.1 Flash 1214、GLM-5.3-Flash） |
-| `free` | 6 | 所有账号（每日免费额度模型） |
+| `free` | 6 | 今日额度未耗尽，或有 bonus / 钱包余额的账号（每日免费额度模型） |
 | `premium_only` | 23 | 只有 `/me` 返回 `premium_credits > 0`（或有对应 active perk）的账号 |
 
 - 未登录或没有 premium credits 的账号只看到 9 个免费模型；有 premium credits 的账号看到全部 32 个。
+- `free` 模型在账号已知且 `remaining_credits_today <= 0`，且 `bonus_credits` / `regular_wallet_credits` / `credit_usd` 都没有余额时隐藏（`free_unlimited` 不受影响；premium credits 不垫付 `free` 模型）。
+- `premium_only` 只认 `premium_credits > 0` 或覆盖该模型的 active perk；旧响应缺 `premium_credits` 时保守隐藏，不凭 `credit_usd` / `subscription` 列出。
+- 过滤结果为空时回退原目录（仍剥离内部 `access`、保留 tag），模型列表不会变成 0 个。
 - 列表顺序固定为 `free_unlimited` → `free` → `premium_only`，同组内保持目录顺序。
 - `/me` 只读、走 60 秒缓存，不触发广告或对话；`provider.models`、`config.models` 和 `/v1/models` 都按同一规则过滤。
 - 显示名会清理前导装饰符（如 `✨`）与 `· ~Nx usage` 之类的后缀。
@@ -134,13 +137,13 @@ CI（`.github/workflows/test.yml`）在 push / PR 时跑语法检查、`npm test
 
 ```text
 index.mjs                 插件钩子装配（config / auth / provider）
-src/provider.mjs          地址、CLIENT_VERSION、静态模型表、公开 id/显示名映射、模态、回声别名、超时常量
+src/provider.mjs          地址、CLIENT_VERSION、静态模型表、实测 MODEL_LIMITS、公开 id/显示名映射、模态、超时常量
 src/auth.mjs              JWT、身份、设备码登录
 src/client.mjs            所有 HTTP 请求出口、公共请求头、流式首包超时
 src/ads.mjs               广告保活调度器（按账号、串行、可等待空闲）
 src/catalog.mjs           /client-version 目录缓存/映射、default_model、共享目录 store
 src/relay.mjs             对话转发、非 2xx 透传 + hint + 冷却、SSE 接入
-src/echo-model.mjs        已知回声 model 重写、reasoning 双写
+src/echo-model.mjs        2xx 响应 model 回显归一（统一改为请求的公开 id）、reasoning 双写
 src/sse.mjs               行级 SSE 安全网（[DONE]、首包/空闲超时）
 src/errors.mjs            错误码、classifyUpstream 中文 hint、错误体
 src/redact.mjs            Bearer/JWT/token 字段脱敏
@@ -162,8 +165,8 @@ PROVENANCE.md             来源与本地打磨记录
 ## 已知限制
 
 - 上游仓库 2026-12-17 起为 404，无法从上游同步；升级或重装需用本地补丁集重放本地修改，补丁集放在插件包之外。
-- 上游原始流式样本未单独抓取：SSE 安全网按 OpenAI 兼容 SSE 规格实现（`[DONE]`、`reasoning_content` / `reasoning`）。2026-12-17 经 3426 流式最小请求验证 `freepi/deepseek-v4.1-flash-1214` HTTP 200，响应 `model` 与 `usage.jsonl` 的 `model`/`served` 均为 `deepseek-v4.1-flash-1214`；更早一次 `freepi/deepseek-v4.1-flash` 也验证过旧链路。回声重写只覆盖 `KNOWN_MODEL_ECHO_ALIASES` 中已有 usage 证据的标签（含 `deepseek-ai/...` 上游池标签与 `glm5.3flash`），未知 `model` 值一律透传，不掩饰真实换模型。
-- 每模型上下文 / 输出当前统一用 CLI 保守值 200,000 / 32,768；官网标称值（如 1M）未采用，目录也未提供 efforts，所以不生成 `variants`。
+- 上游原始流式样本未单独抓取：SSE 安全网按 OpenAI 兼容 SSE 规格实现（`[DONE]`、`reasoning_content` / `reasoning`）。2026-12-17 经 3426 流式最小请求验证 `freepi/deepseek-v4.1-flash-1214` HTTP 200，响应 `model` 与 `usage.jsonl` 的 `model`/`served` 均为 `deepseek-v4.1-flash-1214`。现在所有 2xx 响应的 `model` 都无条件改写为请求的公开模型 id（`deepseek-ai/...`、`z-ai/...` 等厂商前缀与未知 raw id 都不透传；旧 raw 请求归一公开 id），`served` 与请求的公开 id 一致；真实换模型不再对外可见。
+- 每模型上下文 / 输出取核实值（见模型目录）；12 个未公开值的模型省略 `limit` 不猜；目录也未提供 efforts，所以不生成 `variants`。上下文/输出值来自公开模型页与 OpenRouter 复核，尚未逐个向上游发请求实测。
 - 402 / 403 / 429 冷却为账号级短冷却（402 5 分钟、403 1 分钟、429 按 `Retry-After` 上限 30 分钟）；模型级 403 不冷却，但连续失败可能让整号短暂等待。
 - 0.6.36 下广告保活与真机流式长连接只在离线 mock 覆盖，真实上游行为未验证；`deepseek-v4.1-flash-1214`（上游 `deepseek-v4.1-flash`）实际后端版本需另跑指纹确认。
 - 关闭 `ads_keepalive` 后插件不发任何广告请求，免费额度可能无法保活。

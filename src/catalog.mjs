@@ -70,6 +70,14 @@ function positiveNumber(value) {
   return Number.isFinite(number) && number > 0 ? Math.round(number) : undefined
 }
 
+function firstPositive(...values) {
+  for (const value of values) {
+    const number = positiveNumber(value)
+    if (number !== undefined) return number
+  }
+  return undefined
+}
+
 function stringList(value) {
   if (!Array.isArray(value)) return undefined
   const out = []
@@ -100,11 +108,20 @@ export function entryFromCatalog(model, { defaultId } = {}) {
   const usage = model?.usage_x === null || model?.usage_x === undefined
     ? ""
     : String(model.usage_x).trim()
-  // Only consume per-model capability fields when the catalog actually provides them;
-  // otherwise modelEntry falls back to the documented CLI defaults and no invented efforts.
-  const context = positiveNumber(model?.context_window ?? model?.context_length ?? model?.context ?? model?.limit?.context)
+  // Per-model capability fields from the catalog win over the static measured table; missing
+  // or non-positive ones fall through (max_input_tokens is the OpenRouter-style input window).
+  // modelEntry normalizes >=1M context to 1,000,000 and derives the K-value tag for verified
+  // sub-1M windows.
+  const context = firstPositive(
+    model?.context_window,
+    model?.context_length,
+    model?.max_input_tokens,
+    model?.context,
+    model?.limit?.context,
+  )
   const output = positiveNumber(model?.max_output_tokens ?? model?.max_tokens ?? model?.output ?? model?.limit?.output)
   const efforts = stringList(model?.reasoning_efforts ?? model?.efforts ?? model?.capabilities?.efforts)
+  const tag = typeof model?.tag === "string" && model.tag.trim() ? model.tag.trim() : undefined
 
   return modelEntry({
     id,
@@ -116,6 +133,7 @@ export function entryFromCatalog(model, { defaultId } = {}) {
     ...(context ? { context } : {}),
     ...(output ? { output } : {}),
     ...(efforts ? { efforts } : {}),
+    ...(tag ? { tag } : {}),
   })
 }
 

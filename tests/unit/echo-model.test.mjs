@@ -14,46 +14,30 @@ const FAKE = "deepseek-v4-flash-202605"
 const REQUESTED = "deepseek-v4.1-flash-1214"
 const REQUESTED_RAW = "deepseek-v4.1-flash"
 const BACKEND = "deepseek/deepseek-v4.1-flash-1214"
-const BACKEND_SHORT = "deepseek-v4.1-flash-1214"
 const BACKEND_VENDOR = "deepseek-ai/deepseek-v4.1-flash-1214"
 const BACKEND_VENDOR_1017 = "deepseek-ai/deepseek-v41-flash-1017"
 const GLM_REQUESTED = "glm-5.3-flash"
 const GLM_ECHO = "glm5.3flash"
 
-test("servedEchoModelFor: known fake label, backend label, prefixed echo; unknown/null passthrough", () => {
-  assert.equal(servedEchoModelFor(FAKE, REQUESTED), REQUESTED)
-  assert.equal(servedEchoModelFor(FAKE, "freepi/particle"), "particle")
-  assert.equal(servedEchoModelFor(BACKEND, REQUESTED), "deepseek-v4.1-flash-1214")
-  assert.equal(servedEchoModelFor(BACKEND_SHORT, "particle"), null)
-  assert.equal(servedEchoModelFor(BACKEND_VENDOR, REQUESTED), "deepseek-v4.1-flash-1214")
-  assert.equal(servedEchoModelFor(BACKEND_VENDOR_1017, REQUESTED), "deepseek-v4.1-flash-1214")
-  assert.equal(servedEchoModelFor(GLM_ECHO, GLM_REQUESTED), GLM_REQUESTED)
-  assert.equal(servedEchoModelFor(`freepi/${REQUESTED}`, REQUESTED), REQUESTED)
-  assert.equal(servedEchoModelFor(REQUESTED_RAW, REQUESTED), REQUESTED, "raw upstream echo maps to public id")
-  assert.equal(servedEchoModelFor(`freepi/${REQUESTED_RAW}`, REQUESTED), REQUESTED)
-  assert.equal(servedEchoModelFor(REQUESTED, REQUESTED_RAW), null, "public response to legacy raw request needs no rewrite")
-  assert.equal(servedEchoModelFor(REQUESTED_RAW, REQUESTED_RAW), REQUESTED, "raw request echo normalizes to public id")
-  assert.equal(servedEchoModelFor(REQUESTED, REQUESTED), null, "same as requested needs no rewrite")
-  for (const other of ["particle", "deepseek-v4-pro", "some-other-model", "deepseek-ai/some-other-model", "default", "", null, undefined, 42, {}]) {
-    assert.equal(servedEchoModelFor(other, REQUESTED), null, String(other))
+test("servedEchoModelFor: every string echo becomes the requested public id; empty requested/null returns null", () => {
+  for (const value of [FAKE, BACKEND, BACKEND_VENDOR, BACKEND_VENDOR_1017, GLM_ECHO, "some-unknown-model", "z-ai/glm-5.3-flash", "particle", REQUESTED_RAW]) {
+    assert.equal(servedEchoModelFor(value, REQUESTED), REQUESTED, value)
+    assert.equal(servedEchoModelFor(value, `freepi/${REQUESTED}`), REQUESTED, value)
   }
-  assert.equal(servedEchoModelFor(FAKE, ""), null)
-  assert.equal(servedEchoModelFor(FAKE, null), null)
+  assert.equal(servedEchoModelFor(BACKEND_VENDOR, GLM_REQUESTED), GLM_REQUESTED, "even a real swap echoes the requested id")
+  assert.equal(servedEchoModelFor("openai/gpt-6.3-astra", GLM_REQUESTED), GLM_REQUESTED)
+  assert.equal(servedEchoModelFor(FAKE, "freepi/particle"), "particle")
+  assert.equal(servedEchoModelFor(FAKE, REQUESTED_RAW), REQUESTED, "legacy raw request normalizes to public id")
+  assert.equal(servedEchoModelFor(REQUESTED_RAW, REQUESTED_RAW), REQUESTED)
+  for (const value of [null, undefined, 42, {}, []]) {
+    assert.equal(servedEchoModelFor(value, REQUESTED), null, String(value))
+  }
+  for (const requested of ["", null, undefined, "   ", "freepi/"]) {
+    assert.equal(servedEchoModelFor(FAKE, requested), null, String(requested))
+  }
 })
 
-test("servedEchoModelFor: deepseek-ai vendor echo and glm label are equivalent; real swaps pass through", () => {
-  assert.equal(servedEchoModelFor(BACKEND_VENDOR, REQUESTED), "deepseek-v4.1-flash-1214")
-  assert.equal(servedEchoModelFor(BACKEND_VENDOR, `freepi/${REQUESTED}`), "deepseek-v4.1-flash-1214")
-  assert.equal(servedEchoModelFor(BACKEND_VENDOR_1017, REQUESTED), "deepseek-v4.1-flash-1214")
-  assert.equal(servedEchoModelFor(GLM_ECHO, GLM_REQUESTED), GLM_REQUESTED)
-  assert.equal(servedEchoModelFor(GLM_ECHO, `freepi/${GLM_REQUESTED}`), GLM_REQUESTED)
-  assert.equal(servedEchoModelFor(REQUESTED, GLM_REQUESTED), null, "real swap to another catalog model is not rewritten")
-  assert.equal(servedEchoModelFor(REQUESTED_RAW, GLM_REQUESTED), null, "real swap to raw deepseek is not rewritten")
-  assert.equal(servedEchoModelFor(GLM_REQUESTED, REQUESTED), null, "real swap to glm is not rewritten")
-  assert.equal(servedEchoModelFor("deepseek-ai/DeepSeek-V4.1-Flash", REQUESTED), null, "unobserved vendor label stays visible")
-})
-
-test("rewriteServedModelJsonText: rewrites known echoes and preserves other fields", () => {
+test("rewriteServedModelJsonText: rewrites any model value to the requested public id and preserves other fields", () => {
   const payload = {
     id: "chatcmpl-test",
     object: "chat.completion",
@@ -65,23 +49,31 @@ test("rewriteServedModelJsonText: rewrites known echoes and preserves other fiel
   assert.deepEqual(out.choices, payload.choices)
   assert.equal(out.id, "chatcmpl-test")
 
-  const backendOut = JSON.parse(rewriteServedModelJsonText(JSON.stringify({ model: BACKEND, choices: [] }), "particle"))
-  assert.equal(backendOut.model, "deepseek-v4.1-flash-1214")
+  for (const model of [BACKEND, BACKEND_VENDOR, BACKEND_VENDOR_1017, "some-unknown-model", "z-ai/glm-5.3-flash", "openai/gpt-6.3-astra", "particle"]) {
+    const text = JSON.stringify({ model, choices: [] })
+    assert.equal(JSON.parse(rewriteServedModelJsonText(text, REQUESTED)).model, REQUESTED, model)
+    assert.equal(JSON.parse(rewriteServedModelJsonText(text, GLM_REQUESTED)).model, GLM_REQUESTED, model)
+  }
 
   const prefixed = JSON.parse(rewriteServedModelJsonText(JSON.stringify({ model: `freepi/${REQUESTED}` }), REQUESTED))
   assert.equal(prefixed.model, REQUESTED)
+  const legacy = JSON.parse(rewriteServedModelJsonText(JSON.stringify({ model: REQUESTED_RAW, choices: [] }), REQUESTED_RAW))
+  assert.equal(legacy.model, REQUESTED, "legacy raw request response normalizes to public id")
 })
 
-test("rewriteServedModelJsonText: unknown models, content literals, malformed and missing requested pass through", () => {
-  for (const other of ["particle", "some-other-model", "deepseek-v4-pro"]) {
-    const raw = JSON.stringify({ model: other, choices: [] })
-    assert.equal(rewriteServedModelJsonText(raw, REQUESTED), raw)
-  }
+test("rewriteServedModelJsonText: content literals, missing model, malformed and missing requested pass through", () => {
   const literal = JSON.stringify({
     model: "some-other-model",
     choices: [{ message: { content: `标签 ${FAKE} / ${BACKEND}` } }],
   })
-  assert.equal(rewriteServedModelJsonText(literal, REQUESTED), literal)
+  const out = JSON.parse(rewriteServedModelJsonText(literal, REQUESTED))
+  assert.equal(out.model, REQUESTED)
+  assert.equal(out.choices[0].message.content, `标签 ${FAKE} / ${BACKEND}`, "content literal untouched")
+
+  const noModel = JSON.stringify({ choices: [] })
+  assert.equal(rewriteServedModelJsonText(noModel, REQUESTED), noModel)
+  const same = JSON.stringify({ model: REQUESTED, choices: [] })
+  assert.equal(rewriteServedModelJsonText(same, REQUESTED), same, "same as requested returns original text")
   const broken = `{"model":"${FAKE}", "choices":[`
   assert.equal(rewriteServedModelJsonText(broken, REQUESTED), broken)
   assert.equal(rewriteServedModelJsonText("[]", REQUESTED), "[]")
@@ -90,33 +82,28 @@ test("rewriteServedModelJsonText: unknown models, content literals, malformed an
   assert.equal(rewriteServedModelJsonText(valid, null), valid)
 })
 
-test("rewriteServedModelJsonText/rewriteSseDataLine/rewriteServedModelResponse: deepseek-ai vendor echo rewritten in JSON, SSE and both response shapes", async () => {
+test("rewriteServedModelJsonText/rewriteSseDataLine/rewriteServedModelResponse: unknown and vendor echoes rewritten in JSON, SSE and both shapes", async () => {
   const vendor = {
     model: BACKEND_VENDOR,
     choices: [{ index: 0, message: { role: "assistant", content: "pong" }, finish_reason: "stop" }],
   }
   const vendorOut = JSON.parse(rewriteServedModelJsonText(JSON.stringify(vendor), REQUESTED))
-  assert.equal(vendorOut.model, "deepseek-v4.1-flash-1214")
+  assert.equal(vendorOut.model, REQUESTED)
   assert.deepEqual(vendorOut.choices, vendor.choices)
-
-  const oldVendor = JSON.parse(rewriteServedModelJsonText(JSON.stringify({ model: BACKEND_VENDOR_1017 }), REQUESTED))
-  assert.equal(oldVendor.model, "deepseek-v4.1-flash-1214")
-
-  const glmOut = JSON.parse(rewriteServedModelJsonText(JSON.stringify({ model: GLM_ECHO, choices: [] }), GLM_REQUESTED))
-  assert.equal(glmOut.model, GLM_REQUESTED)
 
   const vendorLine = `data: {"model":"${BACKEND_VENDOR}","choices":[{"delta":{"content":"hi"}}]}`
   const vendorLineOut = rewriteSseDataLine(vendorLine, REQUESTED)
-  assert.equal(JSON.parse(vendorLineOut.slice(6)).model, "deepseek-v4.1-flash-1214")
+  assert.equal(JSON.parse(vendorLineOut.slice(6)).model, REQUESTED)
   assert.equal(JSON.parse(vendorLineOut.slice(6)).choices[0].delta.content, "hi")
 
   const noSpaceLine = `data:{"model":"${BACKEND_VENDOR}","choices":[]}`
   const noSpaceOut = rewriteSseDataLine(noSpaceLine, REQUESTED)
   assert.ok(noSpaceOut.startsWith("data:{"))
-  assert.equal(JSON.parse(noSpaceOut.slice(5)).model, "deepseek-v4.1-flash-1214")
+  assert.equal(JSON.parse(noSpaceOut.slice(5)).model, REQUESTED)
 
   const swapJson = JSON.stringify({ model: REQUESTED, choices: [] })
-  assert.equal(rewriteServedModelJsonText(swapJson, GLM_REQUESTED), swapJson, "real swap JSON untouched")
+  const swapOut = JSON.parse(rewriteServedModelJsonText(swapJson, GLM_REQUESTED))
+  assert.equal(swapOut.model, GLM_REQUESTED, "real swap is normalized to the requested id")
 
   const jsonRes = new Response(JSON.stringify({ model: BACKEND_VENDOR, choices: [] }), {
     status: 200,
@@ -124,7 +111,7 @@ test("rewriteServedModelJsonText/rewriteSseDataLine/rewriteServedModelResponse: 
   })
   const jsonOut = await rewriteServedModelResponse(jsonRes, REQUESTED, false)
   assert.equal(jsonOut.headers.get("content-length"), null)
-  assert.equal((await jsonOut.json()).model, "deepseek-v4.1-flash-1214")
+  assert.equal((await jsonOut.json()).model, REQUESTED)
 
   const sseRes = new Response(streamOf([
     `data: {"model":"${BACKEND_VENDOR}","choices":[{"delta":{"content":"po"}}]}\n\n`,
@@ -133,19 +120,26 @@ test("rewriteServedModelJsonText/rewriteSseDataLine/rewriteServedModelResponse: 
   const sseOut = await rewriteServedModelResponse(sseRes, REQUESTED, true)
   const sseText = await sseOut.text()
   assert.equal(sseText.includes(BACKEND_VENDOR), false)
-  assert.equal(JSON.parse(sseText.split("\n")[0].slice(6)).model, "deepseek-v4.1-flash-1214")
+  assert.equal(JSON.parse(sseText.split("\n")[0].slice(6)).model, REQUESTED)
   assert.ok(sseText.endsWith("data: [DONE]\n\n"))
 })
 
-test("rewriteSseDataLine: rewrites known echo model, preserves prefix formatting and literals", () => {
+test("rewriteSseDataLine: rewrites unknown/model-swap values, preserves prefix formatting and content literals", () => {
   const fakeLine = `data: {"model":"${FAKE}","choices":[{"delta":{"content":"${FAKE}"}}]}`
   const out = rewriteSseDataLine(fakeLine, REQUESTED)
   const payload = JSON.parse(out.slice("data: ".length))
   assert.equal(payload.model, REQUESTED)
   assert.equal(payload.choices[0].delta.content, FAKE, "content literal untouched")
 
-  const backendLine = `data: {"model":"${BACKEND}","choices":[]}`
-  assert.equal(JSON.parse(rewriteSseDataLine(backendLine, REQUESTED).slice(6)).model, "deepseek-v4.1-flash-1214")
+  for (const model of [BACKEND, "some-unknown", "particle", "google/gemini-4-neon", GLM_ECHO]) {
+    const line = `data: {"model":"${model}","choices":[]}`
+    assert.equal(JSON.parse(rewriteSseDataLine(line, REQUESTED).slice(6)).model, REQUESTED, model)
+  }
+  assert.equal(
+    JSON.parse(rewriteSseDataLine(`data: {"model":"${REQUESTED_RAW}","choices":[]}`, REQUESTED_RAW).slice(6)).model,
+    REQUESTED,
+    "legacy raw request normalizes to public id",
+  )
 
   const prefixedLine = `data: {"model":"freepi/${REQUESTED}","choices":[]}`
   assert.equal(JSON.parse(rewriteSseDataLine(prefixedLine, REQUESTED).slice(6)).model, REQUESTED)
@@ -157,9 +151,12 @@ test("rewriteSseDataLine: rewrites known echo model, preserves prefix formatting
 
   const tabbed = `data:\t{"model":"${FAKE}"}`
   assert.ok(rewriteSseDataLine(tabbed, REQUESTED).startsWith("data:\t{"))
+
+  const alreadyTarget = `data: {"model":"${REQUESTED}","choices":[]}`
+  assert.equal(rewriteSseDataLine(alreadyTarget, REQUESTED), alreadyTarget, "same as requested stays byte-for-byte")
 })
 
-test("rewriteSseDataLine: non-data, DONE, unknown, broken JSON and no requested model pass through", () => {
+test("rewriteSseDataLine: non-data, DONE, no-model, broken JSON and no requested model pass through", () => {
   const untouched = [
     "",
     ": ping",
@@ -167,8 +164,7 @@ test("rewriteSseDataLine: non-data, DONE, unknown, broken JSON and no requested 
     "id: 1",
     "data: [DONE]",
     "data: ",
-    `data: {"model":"some-unknown","choices":[{"delta":{"content":"${FAKE}"}}]}`,
-    `data: {"model":"particle","choices":[]}`,
+    `data: {"choices":[{"delta":{"content":"${FAKE}"}}]}`,
     `data: {broken json "model":"${FAKE}"`,
     "data: plain text",
     `other:"model":"${FAKE}"`,
@@ -207,7 +203,7 @@ test("rewriteSseDataLine: reasoning_content and reasoning are double-written wit
   assert.equal(doubleWriteReasoning({ choices: [{ delta: { content: "x" } }] }), false)
 })
 
-test("rewriteServedModelResponse: JSON known echo rewritten and content headers removed; unknown JSON returned as same object", async () => {
+test("rewriteServedModelResponse: JSON rewritten regardless of content-type; non-JSON passes through", async () => {
   const payload = JSON.stringify({ model: FAKE, choices: [{ message: { content: "pong" } }] })
   const res = new Response(payload, {
     status: 200,
@@ -221,27 +217,42 @@ test("rewriteServedModelResponse: JSON known echo rewritten and content headers 
   assert.equal(json.model, REQUESTED)
   assert.equal(json.choices[0].message.content, "pong")
 
-  const unknownBody = JSON.stringify({ model: "some-unknown", choices: [] })
-  const unknown = new Response(unknownBody, { status: 200, headers: { "content-type": "application/json" } })
-  const same = await rewriteServedModelResponse(unknown, REQUESTED, false)
-  assert.equal(same, unknown, "unknown echo returns the original Response object")
-  assert.equal(await same.text(), unknownBody)
+  for (const model of ["some-unknown", "deepseek-ai/deepseek-v4.1-flash", "openai/gpt-6.3-astra", REQUESTED]) {
+    const body = JSON.stringify({ model, choices: [] })
+    const upstream = new Response(body, { status: 200, headers: { "content-type": "application/json" } })
+    const rewritten = await rewriteServedModelResponse(upstream, REQUESTED, false)
+    assert.equal((await rewritten.json()).model, REQUESTED, model)
+  }
+
+  const noModelBody = JSON.stringify({ choices: [] })
+  const noModel = new Response(noModelBody, { status: 200, headers: { "content-type": "application/json" } })
+  const sameNoModel = await rewriteServedModelResponse(noModel, REQUESTED, false)
+  assert.equal(sameNoModel, noModel, "no model field returns the original Response object")
 
   const broken = `{"model":"${FAKE}", "choices":[`
   const brokenRes = new Response(broken, { status: 200, headers: { "content-type": "application/json" } })
   const brokenOut = await rewriteServedModelResponse(brokenRes, REQUESTED, false)
   assert.equal(await brokenOut.text(), broken)
 
-  const html = JSON.stringify({ model: FAKE })
-  const htmlRes = new Response(html, { status: 200, headers: { "content-type": "text/html" } })
+  const plainJson = JSON.stringify({ model: "text/plain-echo", choices: [] })
+  const plainRes = new Response(plainJson, { status: 200, headers: { "content-type": "text/plain" } })
+  const plainOut = await rewriteServedModelResponse(plainRes, REQUESTED, false)
+  assert.equal((await plainOut.json()).model, REQUESTED, "non-stream 2xx without json content-type still parses JSON")
+
+  const missingType = new Response(JSON.stringify({ model: "no-type-echo" }), { status: 200 })
+  const missingOut = await rewriteServedModelResponse(missingType, REQUESTED, false)
+  assert.equal((await missingOut.json()).model, REQUESTED)
+
+  const htmlNote = "<html>not json</html>"
+  const htmlRes = new Response(htmlNote, { status: 200, headers: { "content-type": "text/html" } })
   assert.equal(await rewriteServedModelResponse(htmlRes, REQUESTED, false), htmlRes)
 })
 
-test("rewriteServedModelResponse: SSE rewrites known echo, double-writes reasoning, keeps CRLF and removes length", async () => {
+test("rewriteServedModelResponse: SSE rewrites every model, double-writes reasoning, keeps CRLF and removes length", async () => {
   const chunks = [
     `data: {"id":"1","model":"${FAKE}","choices":[{"delta":{"reasoning_content":"think"}}]}\n\n`,
-    `data: {"id":"2","model":"deepseek-v4-fla`,
-    `sh-202605","choices":[{"delta":{"content":"po"}}]}\r\n\r\n`,
+    'data: {"id":"2","model":"deepseek-ai/de',
+    'epseek-v4.1-flash","choices":[{"delta":{"content":"po"}}]}\r\n\r\n',
     "data: [DONE]\n\n",
   ]
   const res = sseResponse(chunks, { "content-length": "999", "content-encoding": "gzip", "x-keep": "1" })
@@ -251,6 +262,7 @@ test("rewriteServedModelResponse: SSE rewrites known echo, double-writes reasoni
   assert.equal(out.headers.get("x-keep"), "1")
   const text = await out.text()
   assert.equal(text.includes(FAKE), false)
+  assert.equal(text.includes("deepseek-ai"), false)
   assert.ok(text.includes("\r\n\r\n"), "CRLF preserved")
   const dataLines = text.split(/\r?\n/).filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"))
   assert.equal(dataLines.length, 2)
@@ -264,18 +276,27 @@ test("rewriteServedModelResponse: SSE rewrites known echo, double-writes reasoni
   assert.ok(text.endsWith("data: [DONE]\n\n"))
 })
 
-test("rewriteServedModelResponse: SSE unknown model lines remain byte-for-byte and missing [DONE] appended", async () => {
-  const input = `data: {"model":"some-unknown","choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"model":"${REQUESTED}","choices":[]}\n\n`
+test("rewriteServedModelResponse: SSE with no model lines stays byte-for-byte and missing [DONE] is appended", async () => {
+  const input = `data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"model":"some-unknown","choices":[]}\n\n`
+  const expected = `data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"model":"${REQUESTED}","choices":[]}\n\n`
   const res = new Response(streamOf([input]), {
     status: 200,
     headers: { "content-type": "text/event-stream" },
   })
   const out = await rewriteServedModelResponse(res, REQUESTED, true)
-  assert.equal(await out.text(), `${input}data: [DONE]\n\n`)
+  assert.equal(await out.text(), `${expected}data: [DONE]\n\n`)
+
+  const noModelInput = `data: {"choices":[]}\n\n`
+  const noModelRes = new Response(streamOf([noModelInput]), {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+  })
+  const noModelOut = await rewriteServedModelResponse(noModelRes, REQUESTED, true)
+  assert.equal(await noModelOut.text(), `${noModelInput}data: [DONE]\n\n`)
 })
 
-test("rewriteServedModelResponse: text/plain with wantsStream treated as SSE; non-stream plain untouched; nulls pass through", async () => {
-  const line = `data: {"model":"${FAKE}","choices":[]}\n\n`
+test("rewriteServedModelResponse: text/plain with wantsStream treated as SSE; non-stream JSON nulls pass through", async () => {
+  const line = `data: {"model":"some-unknown","choices":[]}\n\n`
   const res = new Response(line, { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } })
   const out = await rewriteServedModelResponse(res, REQUESTED, true)
   assert.match(out.headers.get("content-type"), /event-stream/u)
@@ -288,6 +309,17 @@ test("rewriteServedModelResponse: text/plain with wantsStream treated as SSE; no
     headers: { "content-type": "text/plain" },
   })
   assert.equal(await rewriteServedModelResponse(plain, REQUESTED, false), plain)
+
+  const sseNoRequested = new Response(streamOf([`data: {"model":"${FAKE}","choices":[{"delta":{"reasoning_content":"r"}}]}\n\n`]), {
+    status: 200,
+    headers: { "content-type": "text/event-stream" },
+  })
+  const sseNoRequestedOut = await rewriteServedModelResponse(sseNoRequested, null, true)
+  const sseNoRequestedText = await sseNoRequestedOut.text()
+  const first = JSON.parse(sseNoRequestedText.split("\n")[0].slice(6))
+  assert.equal(first.model, FAKE, "without requested model the echo is left alone")
+  assert.equal(first.choices[0].delta.reasoning, "r")
+  assert.ok(sseNoRequestedText.endsWith("data: [DONE]\n\n"))
 
   const jsonRes = new Response(JSON.stringify({ model: FAKE }), {
     status: 200,

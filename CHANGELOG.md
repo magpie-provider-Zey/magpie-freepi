@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.15 本地打磨 r8 — 2026-12-18（未发布）
+
+按真实上下文/输出与账号可用性收口模型列表，并统一回显为请求的公开模型 id：
+
+- `src/provider.mjs`：新增 `MODEL_LIMITS`（20 个实测模型，来源 2026-12-18 `freepi.ai/models/compare.md` + `/client-version` `stats_id` 的 OpenRouter 复核）；`modelEntry` 对真实上下文 >= 1,000,000 的 17 个模型统一写 `limit.context = 1,000,000`（前端显示 1M）且不加上下文 tag；3 个 <1M 模型保留真实值并带 K 值 tag（131K/262K/524K），已有 tag 合并为 `K值 · 原tag` 且不超过 16 字；`mergeModelTag` 按码点截断（不拆代理对），无上下文 tag 时原 tag 也截到 16 字；其余 12 个未核实模型省略 `limit`（移除 `CLI_CONTEXT_WINDOW` / `CLI_MAX_OUTPUT` 猜测）；移除 `FAKE_SERVED_MODEL_LABELS` / `KNOWN_MODEL_ECHO_ALIASES`。
+- `src/catalog.mjs`：目录的上下文/输出字段继续优先于静态实测表，经 `modelEntry` 统一 1M 归一与 tag 合并；上下文读取补上 `max_input_tokens`（非正值跳过看后续字段）；支持目录自带 `tag`。
+- `src/availability.mjs`：`filterModelsForAccount` 过滤为空时回退原目录（剥离内部 `access`、保留 tag）；`premium_only` 只认 `premium_credits > 0` 或覆盖该模型的 active perk（不再凭 `credit_usd` / `subscription` 放宽）；已知账号 `remaining_credits_today <= 0` 且 bonus / regular wallet / credit_usd 都 <= 0 时隐藏 `free` 模型；`free_unlimited` 始终保留。
+- `src/echo-model.mjs`、`src/relay.mjs`：所有 2xx 响应（含 201/202）的 `model` 无条件改写为请求的公开模型 id（旧 raw 请求也归一公开 id），SSE 每个 data JSON 与非流式 JSON 都执行；非流式 2xx 即使没有 json content-type 也尝试解析 JSON；移除已知回声标签门与固定目标别名；保留 `[DONE]` / CRLF / reasoning 双写 / 超时。
+- 测试：156 个离线测试全过；更新目录/挂载/可用性/回声/relay 断言，新增 1M 归一、K tag 合并、无上下文 tag 原 tag 截断与代理对安全、`max_input_tokens` 读取、未知模型不写 limit、availability 空结果回退、free 额度耗尽、未知 raw id/厂商前缀流式与非流式回显、201 响应与 served 一致性用例；`scripts/check.mjs` 改为校验全部 32 条模型的 limit/tag/名称规则，不再禁止 tag。
+- 文档：README、AGENTS、NOTICE、PROVENANCE、`docs/protocol.md`、`ERROR-CODES.md` 同步，版本 0.1.15。
+- 已验证：仓库 `node --test` 156/156、`node scripts/check.mjs` 通过；对照 `freepi.ai/models/compare.md` 实时表核对 20 个有值模型。
+- 未验证：未同步安装目录、未 reload magpie、未发真实上游对话请求；12 个未公开上下文的模型保持省略 `limit`；`free` 额度耗尽隐藏、201 与无 json content-type 回显基于 CLI 源码与离线 mock，未做真机请求。
+
 ## 0.1.14 本地打磨 r7 — 2026-12-18（未发布）
 
 按账号权限筛选模型列表，替代 0.1.13 的满屏可用性标签：

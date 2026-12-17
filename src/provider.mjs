@@ -22,9 +22,11 @@ export const AD_WAIT_MAX_MS = 4_000
 export const ICON =
   "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4Ij48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM1YjhjZmYiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM3YzVjZmYiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcng9IjI4IiBmaWxsPSJ1cmwoI2cpIi8+PHRleHQgeD0iNjQiIHk9Ijg5IiBmb250LWZhbWlseT0iR2VvcmdpYSwgJ1RpbWVzIE5ldyBSb21hbicsIHNlcmlmIiBmb250LXNpemU9IjcyIiBmb250LXdlaWdodD0iNzAwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZmIj4mIzk2MDs8L3RleHQ+PC9zdmc+"
 
-export const CLI_CONTEXT_WINDOW = 200_000
-export const CLI_MAX_OUTPUT = 32_768
 export const CONSENT_VERSION = "4"
+// Models with a verified context >= 1,000,000 advertise exactly 1,000,000 so the Magpie
+// frontend (ctxShort: n >= 1e6 -> "M") renders a clean "1M" badge instead of "1.0M"/"1.1M".
+export const CONTEXT_NORMALIZED_LIMIT = 1_000_000
+export const MODEL_TAG_MAX_LENGTH = 16
 
 // 公开 id 给 Magpie 显示与路由；上游 raw id 只放在 model.api.id 并随请求发回上游。
 export const PUBLIC_MODEL_IDS = Object.freeze({
@@ -53,8 +55,8 @@ export const MODEL_INPUTS = Object.freeze({
   "mimo-v2.6-flash": ["text", "image", "video"],
 })
 
-// 静态兜底表镜像 2026-12-17 线上 GET /client-version（min 0.6.28 / latest 0.6.36 / 32 条）；
-// 上下文/输出仍按 CLI 固定 200000/32768。线上目录优先，拉不到才回退这里。
+// 静态兜底表镜像 2026-12-17 线上 GET /client-version（min 0.6.28 / latest 0.6.36 / 32 条）。
+// 上下文/输出取 MODEL_LIMITS 的核实值；未核实的 12 个模型不写 limit（不猜）。线上目录优先，拉不到才回退这里。
 export const MODEL_DEFS = Object.freeze([
   { id: "particle", name: "Particle-1", free: true, access: "free_unlimited", default: true },
   { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash 1214", free: true, access: "free_unlimited" },
@@ -91,24 +93,74 @@ export const MODEL_DEFS = Object.freeze([
   { id: "uncensored-1.2", name: "Uncensored 1.2 · Defense", rate: "x24", access: "premium_only" },
 ])
 
-// Known echo labels only. "*" means "rewrite to the requested model".
-// Upstream currently echoes the requested id; these entries cover the legacy fake label
-// and the upstream backend labels (stats_id) observed for deepseek-v4.1-flash and glm-5.3-flash.
-export const FAKE_SERVED_MODEL_LABELS = Object.freeze({
-  "deepseek-v4-flash-202605": "*",
+// Verified real context/output values (2026-12-18): https://freepi.ai/models/compare.md,
+// cross-checked per model via /client-version stats_id against OpenRouter /api/v1/models.
+// The other 12 catalog models have no public context/output values; their limit is omitted
+// rather than guessed (the CLI's 200000/32768 are prompt/compaction budgets, not model windows).
+export const MODEL_LIMITS = Object.freeze({
+  "deepseek-v4.1-flash": Object.freeze({ context: 1_048_576, output: 393_216 }),
+  "glm-5.3-flash": Object.freeze({ context: 1_048_576, output: 943_718 }),
+  "amazon-ergo-1.0": Object.freeze({ context: 1_048_576, output: 131_072 }),
+  "deepseek-v4-pro": Object.freeze({ context: 1_048_576, output: 393_216 }),
+  "gemini-4-carbon": Object.freeze({ context: 1_048_576, output: 943_718 }),
+  "gemini-4-hydrogen": Object.freeze({ context: 1_048_576, output: 943_718 }),
+  "gemini-4-neon": Object.freeze({ context: 1_048_576, output: 943_718 }),
+  "glm-5.4": Object.freeze({ context: 1_048_576, output: 943_718 }),
+  "gpt-6.2-astra": Object.freeze({ context: 1_050_000, output: 128_000 }),
+  "gpt-6.3-astra": Object.freeze({ context: 1_050_000, output: 128_000 }),
+  "hy4-flash": Object.freeze({ context: 1_048_576, output: 65_536 }),
+  "inkling-2-mini": Object.freeze({ context: 1_048_576, output: 943_718 }),
+  "kimi-k3.1-pro": Object.freeze({ context: 1_048_576, output: 693_000 }),
+  "ling-3.1-flash": Object.freeze({ context: 1_048_576, output: 262_144 }),
+  "mimo-v2.6-flash": Object.freeze({ context: 1_048_576, output: 131_072 }),
+  "qwen3.7-flash": Object.freeze({ context: 1_000_000, output: 65_536 }),
+  "qwen4-35b-a3b": Object.freeze({ context: 1_048_576, output: 65_536 }),
+  "gpt-oss-20b": Object.freeze({ context: 131_072, output: 117_964 }),
+  "ling-3.0-flash": Object.freeze({ context: 262_144, output: 32_768 }),
+  "solar-pro-4": Object.freeze({ context: 524_288, output: 131_072 }),
 })
 
-export const KNOWN_MODEL_ECHO_ALIASES = Object.freeze({
-  "deepseek-ai/deepseek-v4.1-flash-1214": "deepseek-v4.1-flash-1214",
-  "deepseek-ai/deepseek-v41-flash-1017": "deepseek-v4.1-flash-1214",
-  "deepseek/deepseek-v4.1-flash-1214": "deepseek-v4.1-flash-1214",
-  "glm5.3flash": "glm-5.3-flash",
-})
-
-function positiveInt(value, fallback) {
-  if (value === null || value === undefined || value === "") return fallback
+function positiveInt(value) {
+  if (value === null || value === undefined || value === "") return undefined
   const number = Number(value)
-  return Number.isFinite(number) && number > 0 ? Math.round(number) : fallback
+  return Number.isFinite(number) && number > 0 ? Math.round(number) : undefined
+}
+
+function contextTagOf(context) {
+  return `${Math.round(context / 1000)}K`
+}
+
+// Cut a tag to at most maxLength UTF-16 code units without splitting a surrogate pair.
+// When an ellipsis is requested it is reserved inside maxLength.
+function truncateTag(text, maxLength, ellipsis = "") {
+  const value = String(text ?? "")
+  if (maxLength <= 0) return ""
+  if (value.length <= maxLength) return value
+  const limit = maxLength - ellipsis.length
+  if (limit <= 0) return ellipsis.slice(0, maxLength)
+  let out = ""
+  for (const char of value) {
+    if (out.length + char.length > limit) break
+    out += char
+  }
+  return `${out}${ellipsis}`
+}
+
+// Merge an existing model tag under the context K tag without exceeding 16 characters.
+// Example: "131K" + "Free" -> "131K · Free"; longer tags are cut to fit with an ellipsis.
+// Without a context tag the existing tag is still bounded to 16 characters.
+export function mergeModelTag(contextTag, existingTag) {
+  const context = String(contextTag ?? "").trim()
+  const base = String(existingTag ?? "").trim()
+  const clip = (value, maxLength) => truncateTag(value, maxLength, value.length > maxLength ? "…" : "")
+  if (!context) return clip(base, MODEL_TAG_MAX_LENGTH)
+  if (!base || base === context) return clip(context, MODEL_TAG_MAX_LENGTH)
+  const full = `${context} · ${base}`
+  if (full.length <= MODEL_TAG_MAX_LENGTH) return full
+  const prefix = `${context} · `
+  const room = MODEL_TAG_MAX_LENGTH - prefix.length
+  if (room <= 0) return clip(context, MODEL_TAG_MAX_LENGTH)
+  return `${prefix}${truncateTag(base, room, "…")}`
 }
 
 function effortList(value) {
@@ -139,8 +191,21 @@ export function modelEntry(def) {
   const efforts = effortList(def.efforts)
   const reasoning = def.reasoning !== false
   const tools = def.tools !== false
-  const context = positiveInt(def.context, CLI_CONTEXT_WINDOW)
-  const output = positiveInt(def.output, CLI_MAX_OUTPUT)
+  const measured = MODEL_LIMITS[rawId] ?? MODEL_LIMITS[apiId] ?? MODEL_LIMITS[id] ?? {}
+  const rawContext = positiveInt(def.context) ?? positiveInt(measured.context)
+  const rawOutput = positiveInt(def.output) ?? positiveInt(measured.output)
+  const limit = {}
+  let contextTag = ""
+  if (rawContext !== undefined) {
+    if (rawContext >= CONTEXT_NORMALIZED_LIMIT) {
+      limit.context = CONTEXT_NORMALIZED_LIMIT
+    } else {
+      limit.context = rawContext
+      contextTag = contextTagOf(rawContext)
+    }
+  }
+  if (rawOutput !== undefined) limit.output = rawOutput
+  const tag = mergeModelTag(contextTag, def.tag)
   const name = PUBLIC_MODEL_IDS[rawId]?.name ?? PUBLIC_MODEL_NAMES[id] ?? PUBLIC_MODEL_NAMES[rawId] ?? def.name ?? id
 
   return {
@@ -152,7 +217,8 @@ export function modelEntry(def) {
     ...(def.rate ? { rate: def.rate } : {}),
     ...(def.access ? { access: def.access } : {}),
     ...(def.default ? { default: true } : {}),
-    limit: { context, output },
+    ...(Object.keys(limit).length > 0 ? { limit } : {}),
+    ...(tag ? { tag } : {}),
     tool_call: tools,
     toolcall: tools,
     attachment,

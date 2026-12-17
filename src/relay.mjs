@@ -200,14 +200,11 @@ export function createRelay({
       }
       if (res.status >= 200 && res.status < 300) {
         cooldown.noteSuccess(token)
-        if (res.status === 200) {
-          try {
-            return await rewriteServedModelResponse(res, model, stream, { idleTimeoutMs, firstChunkTimeoutMs })
-          } catch (error) {
-            return errorResponse(502, CODES.upstreamError, `处理 free-pi 响应失败：${error?.message ?? error}`)
-          }
+        try {
+          return await rewriteServedModelResponse(res, model, stream, { idleTimeoutMs, firstChunkTimeoutMs })
+        } catch (error) {
+          return errorResponse(502, CODES.upstreamError, `处理 free-pi 响应失败：${error?.message ?? error}`)
         }
-        return res
       }
       return await passThrough(res, { cooldownGate: cooldown, token })
     }

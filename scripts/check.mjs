@@ -86,6 +86,7 @@ const plugin = await exportedFunctions[0]?.[1]?.(
   {},
   { fetch: async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } }) },
 )
+let configModels = {}
 if (!plugin) {
   fail("插件入口没有返回钩子对象")
 } else {
@@ -101,6 +102,7 @@ if (!plugin) {
   const cfg = {}
   await plugin.config(cfg)
   const models = cfg.provider?.freepi?.models ?? {}
+  configModels = models
   const website = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).magpie.providers.freepi.website
   if (cfg.provider?.freepi?.website !== website) fail(`config.website 应为 ${website}`)
   if (Object.keys(models).length === 0) fail("config.models 为空（界面会显示 0 models）")
@@ -108,8 +110,11 @@ if (!plugin) {
   for (const [id, model] of Object.entries(models)) {
     if (model.id !== id) fail(`模型 ${id} 的 id 不一致`)
     if (!model.name) fail(`模型 ${id} 缺 name`)
-    if ("tag" in model) fail(`模型 ${id} 不应带 tag（按账号权限筛选模型，不靠标签）`)
     if ("access" in model) fail(`模型 ${id} 的内部 access 字段不应暴露给宿主`)
+    if ("tag" in model) {
+      if (typeof model.tag !== "string" || !model.tag.trim()) fail(`模型 ${id} 的 tag 必须是非空字符串`)
+      else if (model.tag.length > 16) fail(`模型 ${id} 的 tag 「${model.tag}」超过 16 字`)
+    }
     if (!alnum(model.name).includes(alnum(id))) {
       fail(`模型 ${id} 的显示名 ${model.name} 未包含 id 字母数字（UI 会露出 raw id）`)
     }
@@ -141,6 +146,65 @@ if (!Array.isArray(declaredOptions) || declaredOptions.length === 0) {
 }
 
 const providerModule = await import(pathToFileURL(path.join(ROOT, "src/provider.mjs")).href)
+const staticModels = providerModule.modelsForConfig()
+const measuredLimits = providerModule.MODEL_LIMITS ?? {}
+const alnumOf = (value) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/gu, "")
+
+if (Object.keys(staticModels).length !== providerModule.MODEL_DEFS.length) {
+  fail(`静态模型表条数不一致：${Object.keys(staticModels).length} != ${providerModule.MODEL_DEFS.length}`)
+}
+for (const id of Object.keys(measuredLimits)) {
+  if (!providerModule.MODEL_DEFS.some((def) => def.id === id)) fail(`MODEL_LIMITS 有不在静态表里的模型 ${id}`)
+}
+for (const def of providerModule.MODEL_DEFS) {
+  const publicId = providerModule.publicModelIdOf(def.id)
+  const model = staticModels[publicId]
+  if (!model) {
+    fail(`静态模型表缺模型 ${publicId}`)
+    continue
+  }
+  const real = measuredLimits[def.id]
+  if ("access" in model) {
+    // internal field on the static source is fine; it must never appear in host-facing output
+  } else {
+    fail(`模型 ${publicId} 缺内部 access`)
+  }
+  if (!alnumOf(model.name).includes(alnumOf(model.id))) {
+    fail(`模型 ${publicId} 的显示名 ${model.name} 未包含公开 id 字母数字`)
+  }
+  const tag = "tag" in model ? model.tag : undefined
+  if (tag !== undefined) {
+    if (typeof tag !== "string" || !tag.trim()) fail(`模型 ${publicId} 的 tag 必须是非空字符串`)
+    else if (tag.length > 16) fail(`模型 ${publicId} 的 tag 「${tag}」超过 16 字`)
+  }
+  if (real && real.context >= 1_000_000) {
+    if (model.limit?.context !== 1_000_000) fail(`模型 ${publicId} 真实上下文 ${real.context}，limit.context 应统一为 1000000`)
+    if (tag !== undefined && /^\d+(?:\.\d+)?K\b/u.test(tag)) fail(`模型 ${publicId} >=1M 不应带上下文 K tag`)
+  } else if (real && real.context > 0) {
+    if (model.limit?.context !== real.context) fail(`模型 ${publicId} 应保留真实上下文 ${real.context}，实际 ${model.limit?.context}`)
+    const expectedTag = `${Math.round(real.context / 1000)}K`
+    if (typeof tag !== "string" || !tag.startsWith(expectedTag)) {
+      fail(`模型 ${publicId} 的 tag 应以 ${expectedTag} 开头，实际 ${tag}`)
+    }
+  } else {
+    if (model.limit !== undefined) fail(`模型 ${publicId} 没有核实上下文，不应写 limit`)
+    if (tag !== undefined) fail(`模型 ${publicId} 没有核实上下文，不应带上下文 tag`)
+  }
+  if (real && real.output > 0) {
+    if (model.limit?.output !== real.output) fail(`模型 ${publicId} 的 limit.output 应为真实值 ${real.output}`)
+  } else if (model.limit !== undefined) {
+    fail(`模型 ${publicId} 没有核实输出，不应写 limit.output`)
+  }
+  const configModel = configModels[publicId]
+  if (configModel) {
+    if (JSON.stringify(configModel.limit ?? null) !== JSON.stringify(model.limit ?? null)) {
+      fail(`config 模型 ${publicId} 的 limit 与静态表不一致`)
+    }
+    if ((configModel.tag ?? null) !== (tag ?? null)) {
+      fail(`config 模型 ${publicId} 的 tag 与静态表不一致`)
+    }
+  }
+}
 const protocolDoc = fs.existsSync(path.join(ROOT, "docs/protocol.md")) ? fs.readFileSync(path.join(ROOT, "docs/protocol.md"), "utf8") : ""
 if (!protocolDoc.includes(providerModule.CLIENT_VERSION)) {
   fail(`docs/protocol.md 未写当前 CLIENT_VERSION ${providerModule.CLIENT_VERSION}`)

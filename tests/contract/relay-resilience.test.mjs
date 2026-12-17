@@ -88,7 +88,7 @@ test("relay SSE: known echo model rewritten, reasoning double-written, DONE kept
   assert.equal(JSON.parse(client.chatCalls[0].bodyText).model, "deepseek-v4.1-flash")
 })
 
-test("relay SSE: unknown model passes through untouched and missing DONE is appended", async () => {
+test("relay SSE: unknown model is rewritten to the requested public id and missing DONE is appended", async () => {
   const line = `data: {"model":"some-unknown","choices":[{"delta":{"content":"hi"}}]}\n\n`
   const client = clientFrom([sseResponse([line])])
   const relay = relayFor(client)
@@ -97,26 +97,29 @@ test("relay SSE: unknown model passes through untouched and missing DONE is appe
     messages: [],
     stream: true,
   }))
-  assert.equal(await response.text(), `${line}data: [DONE]\n\n`)
+  const text = await response.text()
+  assert.equal(text, `data: {"model":"deepseek-v4.1-flash-1214","choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n`)
+  assert.equal(text.includes("some-unknown"), false)
   assert.equal(JSON.parse(client.chatCalls[0].bodyText).model, "deepseek-v4.1-flash")
 })
 
-test("relay non-stream JSON: known echo rewritten; unknown JSON keeps original Response object", async () => {
+test("relay non-stream JSON: unknown and known echoes both rewritten to requested public id", async () => {
   const known = clientFrom([json({ model: "deepseek-v4-flash-202605", choices: [{ message: { content: "pong" } }] })])
   const knownRes = await relayFor(known)(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1214", messages: [] }))
   assert.equal(knownRes.status, 200)
   assert.equal((await knownRes.json()).model, "deepseek-v4.1-flash-1214")
   assert.equal(JSON.parse(known.chatCalls[0].bodyText).model, "deepseek-v4.1-flash")
 
-  const unknownBody = { model: "some-unknown", choices: [] }
-  const upstream = json(unknownBody)
+  const upstream = json({ model: "some-unknown", choices: [{ message: { content: "pong" } }] })
   const unknown = clientFrom([upstream])
   const unknownRes = await relayFor(unknown)(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1214", messages: [] }))
-  assert.equal(unknownRes, upstream)
-  assert.deepEqual(await unknownRes.json(), unknownBody)
+  assert.notEqual(unknownRes, upstream, "unknown echo is rewritten into a new Response")
+  const body = await unknownRes.json()
+  assert.equal(body.model, "deepseek-v4.1-flash-1214")
+  assert.equal(body.choices[0].message.content, "pong")
 })
 
-test("relay: deepseek-ai vendor echo normalized in both SSE and JSON responses; real swap untouched", async () => {
+test("relay: unknown raw id / vendor prefix rewritten in both SSE and JSON; real swap also echoes requested id", async () => {
   const vendor = "deepseek-ai/deepseek-v4.1-flash-1214"
   const streamUpstream = sseResponse([
     `data: {"model":"${vendor}","choices":[{"delta":{"content":"hi"}}]}\n\n`,
@@ -143,7 +146,69 @@ test("relay: deepseek-ai vendor echo normalized in both SSE and JSON responses; 
     CHAT_URL,
     chatInit({ model: "glm-5.3-flash", messages: [] }),
   )
-  assert.equal((await swapRes.json()).model, "deepseek-v4.1-flash", "real swap stays visible")
+  assert.equal((await swapRes.json()).model, "glm-5.3-flash", "served always matches the requested public id")
+})
+
+test("relay echo: vendor prefixes, unknown raw ids and legacy raw requests all normalize; usage/served stay consistent", async () => {
+  const cases = [
+    {
+      requested: "glm-5.3-flash",
+      upstreamModel: "z-ai/glm-5.3-flash",
+      sentModel: "glm-5.3-flash",
+      served: "glm-5.3-flash",
+    },
+    {
+      requested: "gemini-4-neon",
+      upstreamModel: "google/gemini-4-neon",
+      sentModel: "gemini-4-neon",
+      served: "gemini-4-neon",
+    },
+    {
+      requested: "gpt-6.3-astra",
+      upstreamModel: "openai/gpt-6.3-astra",
+      sentModel: "gpt-6.3-astra",
+      served: "gpt-6.3-astra",
+    },
+    {
+      requested: "deepseek-v4.1-flash",
+      upstreamModel: "deepseek-ai/deepseek-v4.1-flash",
+      sentModel: "deepseek-v4.1-flash",
+      served: "deepseek-v4.1-flash-1214",
+    },
+    {
+      requested: "freepi/deepseek-v4.1-flash-1214",
+      upstreamModel: "deepseek-ai/deepseek-v4.1-flash",
+      sentModel: "deepseek-v4.1-flash",
+      served: "deepseek-v4.1-flash-1214",
+    },
+  ]
+  for (const item of cases) {
+    const streamClient = clientFrom([sseResponse([
+      `data: {"model":"${item.upstreamModel}","choices":[{"delta":{"content":"hi"}}]}\n\n`,
+      "data: [DONE]\n\n",
+    ])])
+    const streamRes = await relayFor(streamClient)(CHAT_URL, chatInit({
+      model: item.requested,
+      messages: [{ role: "user", content: "hi" }],
+      stream: true,
+    }))
+    const streamText = await streamRes.text()
+    assert.equal(JSON.parse(streamText.split("\n")[0].slice(6)).model, item.served, item.upstreamModel)
+    assert.equal(streamText.includes(item.upstreamModel), false, item.upstreamModel)
+    assert.equal(JSON.parse(streamClient.chatCalls[0].bodyText).model, item.sentModel, item.requested)
+
+    const jsonClient = clientFrom([json({ model: item.upstreamModel, choices: [{ message: { content: "pong" } }] })])
+    const jsonRes = await relayFor(jsonClient)(CHAT_URL, chatInit({ model: item.requested, messages: [] }))
+    assert.equal((await jsonRes.json()).model, item.served, item.upstreamModel)
+    assert.equal(JSON.parse(jsonClient.chatCalls[0].bodyText).model, item.sentModel, item.requested)
+  }
+})
+
+test("relay 2xx non-200 JSON (201) also rewrites model to the requested public id", async () => {
+  const client = clientFrom([json({ model: "some-unknown-vendor/model", choices: [] }, 201)])
+  const response = await relayFor(client)(CHAT_URL, chatInit({ model: "glm-5.3-flash", messages: [] }))
+  assert.equal(response.status, 201)
+  assert.equal((await response.json()).model, "glm-5.3-flash")
 })
 
 test("relay SSE: first-chunk timeout produces error frame + DONE instead of hanging", async () => {
