@@ -25,6 +25,8 @@ export const HINT_TEXTS = Object.freeze({
     "上游要求先看广告保活：如果关闭了广告保活（ads_keepalive），请重新打开，或用官方 CLI 手动看一次广告后再试。",
   consent_required: "尚未同意 free-pi 条款：请重新登录（设备码登录会自动提交 consent）。",
   credits_required: "该模型需要积分或特定账号档位（young 账号会 403）：换账号或换模型。",
+  conversation_ownership:
+    "这段对话由另一个 free-pi 账号开启，上游禁止换账号续聊：请回到原账号继续，或新开一段对话；一个账号只给一个人用，不要在同一路由分组里混用多个 free-pi 账号。",
   forbidden: "上游拒绝（403）：可能触发风控、内容过滤或账号受限；稍后再试，不要并发重试。",
   model_unavailable: "模型或接口不存在：请刷新模型列表后重新选择；若目录仍列出该模型，可能上游已下线。",
   concurrent_session: "同一账号已有会话冲突：宿主可换账号或稍后重试（插件不会自动 reset）。",
@@ -106,6 +108,9 @@ export function classifyUpstream(status, data, text = "") {
   }
   if (code === "model_requires_credits" || code === "premium_allowance" || code === "reward_required") {
     return { kind: "credits_required", hint: HINT_TEXTS.credits_required }
+  }
+  if (/belongs to another\s+(?:free-?pi|freepi)\s+account/iu.test(message)) {
+    return { kind: "conversation_ownership", hint: HINT_TEXTS.conversation_ownership }
   }
   if (status === 401 || code === "unauthorized" || code === "session_expired") {
     return { kind: "auth_expired", hint: HINT_TEXTS.auth_expired }

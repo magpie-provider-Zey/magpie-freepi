@@ -14,6 +14,7 @@
   输出不带 `tag`/`access`。当前无 premium credits 的账号只看到 9 个免费模型，不再显示必 403 的 GPT-6.3 Astra 等。
 - `index.mjs`、`src/relay.mjs`：`config.models`、`provider.models`、`/v1/models` 统一按账号权限筛选。
 - 测试：更新/新增 149 个离线测试；检查脚本改为禁止模型带 `tag` 或泄漏 `access`。
+- 错误提示：403 正文含 “This conversation belongs to another free-pi account” 时归类为 `conversation_ownership`，中文 hint 提示回到原账号或新开对话、不要在同一分组混用多个 free-pi 账号。
 - 文档：README、AGENTS、NOTICE、PROVENANCE、`docs/protocol.md` 同步，版本 0.1.14。
 
 ## 0.1.13 本地打磨 r6 — 2026-12-17（未发布）

@@ -20,6 +20,13 @@ test("classifyUpstream: 403 variants, 404, 426/upgrade, 429, 5xx, 400, 402, 401"
   const generic403 = classifyUpstream(403, { message: "forbidden" }, "forbidden")
   assert.equal(generic403.kind, "forbidden")
   assert.match(generic403.hint, /403/u)
+  const ownership = classifyUpstream(
+    403,
+    { message: "This conversation belongs to another free-pi account. Sharing or rotating accounts isn't allowed; use one account per person." },
+    "",
+  )
+  assert.equal(ownership.kind, "conversation_ownership")
+  assert.match(ownership.hint, /原账号/u)
 
   const notFound = classifyUpstream(404, { message: "model not found" }, "")
   assert.equal(notFound.kind, "model_unavailable")

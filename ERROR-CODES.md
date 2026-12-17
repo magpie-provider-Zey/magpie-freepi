@@ -54,7 +54,7 @@
 
 ## 中文 hint
 
-- 403：区分 `ads_required` / `consent_required` / 积分档位（`model_requires_credits`、`premium_allowance`、`reward_required`）与通用风控/内容过滤。
+- 403：区分 `ads_required` / `consent_required` / 积分档位（`model_requires_credits`、`premium_allowance`、`reward_required`）、对话归属（`conversation_ownership`：上游提示对话属于另一个 free-pi 账号）与通用风控/内容过滤。
 - 404：模型或接口不存在，提示刷新模型列表。
 - 426 / `upgrade_required`（含 503）：提示客户端版本过旧，需更新 `CLIENT_VERSION`。
 - 429：提示按 `Retry-After` 等待或换账号。
