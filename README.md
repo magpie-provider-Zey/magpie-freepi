@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/icon.svg" width="112" alt="free-pi">
+
 # free-pi for magpie
 
 ### 免费的模型池也接进来：32 条目录自动同步，看广告保活维持免费额度，流式对话走 OpenAI 兼容 SSE。
