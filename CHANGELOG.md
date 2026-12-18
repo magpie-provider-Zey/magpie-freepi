@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.16 本地打磨 r9 — 2026-12-18（未发布）
+
+处理 free-pi 旧接口返回的 `Note from Freepi: ...` 提示（此前被当正常模型回答透传），并接入官方 Inference API / API Key：
+
+- 根因：旧端点 `https://api.freepi.ai/v1/chat/completions` 返回 HTTP 200，正文/内容为 `Note from Freepi: this endpoint is for Freepi's own apps...`；插件旧逻辑把 2xx 响应当正常回答改写/透传，没有识别该提示。
+- 官方事实（2026-12-18 公开核对）：https://freepi.ai/docs/api 给出 OpenAI 兼容 base URL `https://inference.freepi.ai/v1`、认证头 `Authorization: Bearer <YOUR_API_KEY>`、API Key 创建页 `https://freepi.ai/dashboard/api`，公开模型只有 `deepseek-v4.1-flash`；公开 `GET https://inference.freepi.ai/v1/models` 返回该单一模型。文档未说明旧 GitHub 登录 token 可用于新端点，也未说明 API Key 可用于 `/me`、广告或 `/client-version`。
+- 新增 `src/freepi-note.mjs`：识别 `Note from Freepi:` + 签名短语，支持 JSON `content`、SSE `delta`/`message`、`text/plain`、跨 chunk 与跨多帧；流式前缀候选帧暂留，命中后丢弃并输出 SSE error 帧，不把提示当 assistant 文本透传。
+- `src/errors.mjs` / `src/relay.mjs` / `src/echo-model.mjs` / `src/sse.mjs`：新增 `403 api_key_required`（流式 200 已发出时改为 SSE error 帧 `status:403` + `[DONE]`），中文 hint 指向 `https://freepi.ai/dashboard/api`、`https://inference.freepi.ai/v1`、`deepseek-v4.1-flash`；保留上游原文但经 `src/redact.mjs` 脱敏（新增 `ref`/`referral` 查询参数打码）；非 2xx 同类提示保留状态码并加 hint/kind，不触发冷却；正常以 `N`/`Note from Freepi: hello` 开头的回答不受影响（签名不命中会回放）。
+- `index.mjs` / `src/auth.mjs` / `src/client.mjs` / `src/provider.mjs` / `src/catalog.mjs`：新增 `api` 登录方式（保存 `{type:"api", key}`，不打日志、不把 Key 发往旧版 `/me`/广告接口）；`isApiKeyAuth` 区分旧版 OAuth 与 API Key；loader `baseURL` 按认证方式选择（API Key → `https://inference.freepi.ai/v1`；旧版 → `https://api.freepi.ai/v1`）；`config.provider.freepi.api` 默认改官方新地址；API Key 模式聊天只带 `Authorization: Bearer`，聊天模型经 `apiModelIdOf` 映射为 `deepseek-v4.1-flash`，跳过广告，`/models` 与 `provider.models` 走官方 `GET /v1/models`（失败静态兜底单模型 `deepseek-v4.1-flash-1214`，默认 true、`api.url` 为新 base、保留 1M 上下文规则与显示名）；API Key 模式 `usage` 返回空窗口且不调用旧版 `/me`。旧版 OAuth 的 GitHub 登录、32 模型目录、广告保活与请求头保持不变。
+- `scripts/probe-live.mjs`：默认改为 dry-run（不联网、不要求 token，打印端点/模型/模式）；加 `--live` 才发真实请求；支持 `FREEPI_API_KEY` / `--api-key` 走新端点，旧 `FREEPI_TOKEN` 保持原逻辑。`README.md`（保留本地 LOGO）、`ERROR-CODES.md`、`AGENTS.md`、`docs/protocol.md`、`NOTICE.md`、`PROVENANCE.md` 同步，版本 0.1.16。
+- 测试：新增 `tests/unit/freepi-note.test.mjs`、`tests/contract/note-guard.test.mjs`、`tests/contract/api-key.test.mjs`、`tests/contract/probe.test.mjs`，覆盖提示出现在非流式 JSON content、SSE data 帧（单帧/跨帧/跨 chunk）、`text/plain`、非 2xx、401、脱敏、hint、正常回答不误伤、新 base/模型映射/API Key 请求头（假 key `test-key`）、API Key 模型目录与兜底、usage 不调用旧版 `/me`、旧版兼容与 probe dry-run；更新 mount 测试。离线测试 185 个全部通过；`node scripts/check.mjs`、`node scripts/doctor.mjs`、`node scripts/probe-live.mjs` 均 exit 0。
+- 已验证：仓库离线 `node --test` 185/185、`node scripts/check.mjs`、`node scripts/doctor.mjs`、`node scripts/probe-live.mjs`（默认 dry-run）；公开文档/公开 `/v1/models` 核对（WebFetch，未带凭据）。
+- 未验证：未用真实 API Key 向 `inference.freepi.ai/v1/chat/completions` 发对话；未验证 API Key 格式/长度/过期、限流、`/me`/广告/旧 `/client-version` 对 API Key 的行为、旧 GitHub 登录 token 是否可用于新端点；上游 Notes 真实响应形态仅按任务描述与四种可能形态做 mock；未部署到 `C:\Users\85703\.config\magpie` 安装目录、未 reload magpie、未改配置/凭据；官方 API 文档示例写 `max_context_size = 131072`，新端点实际上下文未复测，插件继续保留现有 1M 归一规则。
+
 ## 0.1.15 本地打磨 r8 — 2026-12-18（未发布）
 
 按真实上下文/输出与账号可用性收口模型列表，并统一回显为请求的公开模型 id：

@@ -4,6 +4,15 @@ export const PROVIDER_NAME = "free-pi"
 export const ORIGIN = "https://api.freepi.ai"
 export const BASE = `${ORIGIN}/v1`
 
+// Official Freepi Inference API (documented at https://freepi.ai/docs/api):
+// OpenAI-compatible base URL for API-key clients, authenticated with
+// `Authorization: Bearer <API key>`; keys are created at https://freepi.ai/dashboard/api.
+// The legacy GitHub device-code login still targets ORIGIN and is kept for existing accounts.
+export const INFERENCE_ORIGIN = "https://inference.freepi.ai"
+export const INFERENCE_BASE = `${INFERENCE_ORIGIN}/v1`
+export const API_KEY_DASHBOARD_URL = "https://freepi.ai/dashboard/api"
+export const OFFICIAL_API_MODEL_ID = "deepseek-v4.1-flash"
+
 export const SDK = "@ai-sdk/openai-compatible"
 
 // 上游 2026-12-16（0.1.11）仍写 0.6.23，服务端最低 0.6.28；按 npm 上 free-pi-cli 最新版发 x-client-version（本地补丁，见 plugin-patches/magpie-freepi）。
@@ -253,6 +262,41 @@ export function modelsForConfig() {
 }
 
 export const modelsForProvider = modelsForConfig
+
+function withoutInternalFields(entry) {
+  const { access: _access, default: _default, ...rest } = entry
+  return { ...rest, api: { ...rest.api, url: INFERENCE_BASE } }
+}
+
+/**
+ * Build model entries from the official Inference API `GET /v1/models` id list.
+ * Known ids reuse the static model metadata/limits; unknown ids fall back to a minimal entry.
+ * Only the chosen default model gets `default: true`. Internal `access` is stripped.
+ */
+export function modelsFromInferenceIds(ids, { defaultId = OFFICIAL_API_MODEL_ID } = {}) {
+  const unique = []
+  for (const item of Array.isArray(ids) ? ids : []) {
+    const id = String(typeof item === "string" ? item : item?.id ?? "").trim()
+    if (id && !unique.includes(id)) unique.push(id)
+  }
+  if (unique.length === 0) unique.push(OFFICIAL_API_MODEL_ID)
+  const chosenPublic = publicModelIdOf(defaultId || unique[0])
+  const out = {}
+  for (const rawId of unique) {
+    const publicId = publicModelIdOf(rawId)
+    const def = MODEL_DEFS.find((item) => item.id === rawId || publicModelIdOf(item.id) === publicId)
+    const entry = def ? modelEntry(def) : modelEntry({ id: rawId, name: rawId, free: false })
+    const clean = withoutInternalFields(entry)
+    if (clean.id === chosenPublic) clean.default = true
+    out[clean.id] = clean
+  }
+  return out
+}
+
+/** Static fallback for API-key auth: only the official Inference API model. */
+export function modelsForApiKey() {
+  return modelsFromInferenceIds([OFFICIAL_API_MODEL_ID], { defaultId: OFFICIAL_API_MODEL_ID })
+}
 
 export function stripModelPrefix(model) {
   const raw = String(model ?? "").trim()

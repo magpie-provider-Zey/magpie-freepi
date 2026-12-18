@@ -1,5 +1,6 @@
 import { CLIENT_VERSION } from "./provider.mjs"
 import { redactText } from "./redact.mjs"
+import { extractFreepiNote } from "./freepi-note.mjs"
 
 export const CODES = Object.freeze({
   signInRequired: "sign_in_required",
@@ -16,6 +17,7 @@ export const CODES = Object.freeze({
   upstreamError: "upstream_error",
   internalError: "internal_error",
   notImplemented: "not_implemented",
+  apiKeyRequired: "api_key_required",
 })
 
 export const HINT_TEXTS = Object.freeze({
@@ -34,7 +36,43 @@ export const HINT_TEXTS = Object.freeze({
   rate_limited: "上游限流或账号被占用：按 Retry-After 等待，或换账号重试。",
   upstream_error: "上游服务异常（5xx）：可稍后重试或换账号；插件不做本地重试。",
   bad_request: "上游拒绝了请求参数（400/422）：检查请求体与模型参数。",
+  api_key_required:
+    "free-pi 旧接口（api.freepi.ai）只允许 Freepi 自家应用：请到 https://freepi.ai/dashboard/api 创建免费 API Key，在插件里改用「API Key」登录；官方新 base URL 为 https://inference.freepi.ai/v1，模型用 deepseek-v4.1-flash。",
 })
+
+export const NOTE_ERROR_STATUS = 403
+
+function sanitizedNote(original) {
+  return redactText(String(original ?? "").trim()).slice(0, 1200)
+}
+
+/** OpenAI-shaped error payload used when an upstream 2xx body is the Freepi endpoint notice. */
+export function noteErrorPayload(original = "") {
+  const sanitized = sanitizedNote(original)
+  return {
+    error: {
+      message: sanitized
+        ? `free-pi 旧接口返回 API Key 限制提示（已拦截，不作为模型回答）：${sanitized}`
+        : "free-pi 旧接口要求 API Key（已拦截上游提示，不作为模型回答）。",
+      type: "upstream_error",
+      code: CODES.apiKeyRequired,
+      status: NOTE_ERROR_STATUS,
+      hint: HINT_TEXTS.api_key_required,
+    },
+    hint: HINT_TEXTS.api_key_required,
+    ...(sanitized ? { upstream_message: sanitized } : {}),
+  }
+}
+
+export function noteErrorResponse(original = "") {
+  return new Response(JSON.stringify(noteErrorPayload(original)), {
+    status: NOTE_ERROR_STATUS,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "x-freepi-error-kind": "api_key_required",
+    },
+  })
+}
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = "" } = {}) {
@@ -73,8 +111,8 @@ export function upstreamFailure(label, res) {
   })
 }
 
-const SIGN_IN_WORDS = /^(?:unauthorized|unauthenticated|session[_\s-]?(?:expired|invalid|not[_\s-]?found)|token[_\s-]?(?:expired|invalid|revoked)|invalid[_\s-]?(?:session|token)|login[_\s-]?required|not[_\s-]?logged[_\s-]?in)$/i
-const SIGN_IN_TEXT = /登录(?:已)?失效|登录态?(?:已)?过期|未登录|请重新登录|会话(?:已)?(?:失效|过期)|(?:session|token|login|sign[-_ ]?in)[_\s-]*(?:expired|invalid|not[\s_-]?found|revoked)|(?:expired|invalid)[_\s-]*(?:session|token)|unauthorized[_\s-]*session/i
+const SIGN_IN_WORDS = /^(?:unauthorized|unauthenticated|session[_\s-]?(?:expired|invalid|not[_\s-]?found)|token[_\s-]?(?:expired|invalid|revoked)|invalid[_\s-]?(?:session|token|api[_\s-]?key)|api[_\s-]?key[_\s-]?(?:invalid|expired|revoked)|login[_\s-]?required|not[_\s-]?logged[_\s-]?in)$/i
+const SIGN_IN_TEXT = /登录(?:已)?失效|登录态?(?:已)?过期|未登录|请重新登录|会话(?:已)?(?:失效|过期)|(?:session|token|login|sign[-_ ]?in)[_\s-]*(?:expired|invalid|not[\s_-]?found|revoked)|(?:expired|invalid)[_\s-]*(?:session|token)|unauthorized[_\s-]*session|invalid[_\s-]*api[_\s-]*key/i
 
 export function signInExpiredEvidence(data, text = "") {
   const fields = []
@@ -93,6 +131,9 @@ export function signInExpiredEvidence(data, text = "") {
 
 /** Classify a non-2xx upstream response into a stable kind + Chinese hint (never rewrites status/headers). */
 export function classifyUpstream(status, data, text = "") {
+  const legacyNote = extractFreepiNote(data, text)
+  if (legacyNote) return { kind: "api_key_required", hint: HINT_TEXTS.api_key_required }
+
   const code = codeOfBody(data).toLowerCase()
   const message = messageOfBody(data) || String(text ?? "")
   const combined = `${code} ${message}`.toLowerCase()

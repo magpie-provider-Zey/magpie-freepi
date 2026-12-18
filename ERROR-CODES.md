@@ -35,13 +35,14 @@
 | `upstream_error` | 其它上游错误（通常直接透传上游 body） |
 | `internal_error` | 插件自身 bug |
 | `not_implemented` | 请求了 `/chat/completions`、`/models` 之外的端点 |
+| `api_key_required` | 上游返回 `Note from Freepi:` 旧接口限制提示：2xx 改为 403（流式为 SSE error 帧 `status:403`）；非 2xx 保留原状态码并加 hint |
 
 ## 本插件的具体映射
 
 | 上游情况 | 插件出口 | 说明 |
 |---|---|---|
-| `2xx` 流式 | SSE 安全网包装 | 逐行透传；`model` 无条件改写为请求的公开模型 id、reasoning 双写；缺 `[DONE]` 补齐、收到 `[DONE]` 停读；首包/空闲超时 |
-| `2xx` 非流式 | 解析 JSON 并把 `model` 改写为请求的公开模型 id（非 JSON 原样返回） | 即使 content-type 不是 JSON 也尝试解析；201/202 同样处理 |
+| `2xx` 流式 | SSE 安全网包装 | 逐行透传；`model` 无条件改写为请求的公开模型 id、reasoning 双写；缺 `[DONE]` 补齐、收到 `[DONE]` 停读；首包/空闲超时；识别到 `Note from Freepi:` 时丢弃候选帧并输出 SSE error 帧（`code: api_key_required`、`status: 403`）后补 `[DONE]`，不把提示当 assistant 文本 |
+| `2xx` 非流式 | 解析 JSON 并把 `model` 改写为请求的公开模型 id（非 JSON 原样返回） | 即使 content-type 不是 JSON 也尝试解析；201/202 同样处理；正文（JSON content 或纯文本）识别到 `Note from Freepi:` 时改为 `403 api_key_required` JSON 错误（含 `hint`、`error.hint`、`upstream_message` 脱敏原文、`x-freepi-error-kind: api_key_required`），不返回 `choices` |
 | `401` | 原样透传；有登录失效证据时加 `X-Magpie-Sign-In: expired` | 裸 401 不写头 |
 | `402` | 原样透传并加 `X-Magpie-Sign-In: kept`；JSON 错误体追加 `hint` | 保留额度耗尽正文；触发 5 分钟账号冷却 |
 | `403 / 404 / 409 / 426 / 429 / 5xx` | 原样透传；JSON 错误体追加 `hint`（`error.hint` 同步），加 `x-freepi-error-kind` | 保留上游状态、`code`/`message`、`Retry-After`；403/429 触发账号短冷却（模型级 403 除外） |
@@ -54,7 +55,7 @@
 
 ## 中文 hint
 
-- 403：区分 `ads_required` / `consent_required` / 积分档位（`model_requires_credits`、`premium_allowance`、`reward_required`）、对话归属（`conversation_ownership`：上游提示对话属于另一个 free-pi 账号）与通用风控/内容过滤。
+- 403：区分 `ads_required` / `consent_required` / 积分档位（`model_requires_credits`、`premium_allowance`、`reward_required`）、对话归属（`conversation_ownership`：上游提示对话属于另一个 free-pi 账号）、旧接口限制（`api_key_required`：提示到 https://freepi.ai/dashboard/api 创建 API Key、新 base URL https://inference.freepi.ai/v1、模型 deepseek-v4.1-flash）与通用风控/内容过滤。
 - 404：模型或接口不存在，提示刷新模型列表。
 - 426 / `upgrade_required`（含 503）：提示客户端版本过旧，需更新 `CLIENT_VERSION`。
 - 429：提示按 `Retry-After` 等待或换账号。
@@ -68,7 +69,8 @@
 - `model` 无条件改写为请求的公开模型 id（旧 raw 请求也归一公开 id；未知 raw id / 厂商前缀 / 真实换模型都不透传）；
 - `reasoning_content` ↔ `reasoning` 双向补写；
 - 上游 EOF 没发 `[DONE]` 时补 `data: [DONE]`；收到 `[DONE]` 立即取消上游读取；
-- 首包 60s / 空闲 300s 超时或读流失败时，发一条 SSE error 帧（再补 `[DONE]`）后关闭流。
+- 首包 60s / 空闲 300s 超时或读流失败时，发一条 SSE error 帧（再补 `[DONE]`）后关闭流；
+- 识别 `Note from Freepi:` 提示（跨帧/跨 `data:` 内容/纯文本）时暂留候选前缀帧，命中后丢弃并输出 `{"error":{"code":"api_key_required","status":403,...,"hint":"..."},...,"upstream_message":"<脱敏原文>"}` 的 SSE error 帧，再补 `[DONE]`；签名不命中（如普通回答以 `Note from Freepi: hello` 开头）会把暂留帧原样回放。
 
 ## 验收清单
 
@@ -77,5 +79,6 @@
 - [ ] 超时 / 断连落 503 / 504，不落 502
 - [ ] 不支持的端点落 501，不落 404
 - [ ] 流式 200 经 SSE 安全网：补 `[DONE]`、停读、首包/空闲超时
+- [ ] `Note from Freepi:` 提示不作为 assistant 文本返回；hint 指向 API Key 创建页、新 base URL 与 `deepseek-v4.1-flash`；原文脱敏（含 `ref`）
 - [ ] 错误/日志/探测输出经 `src/redact.mjs` 脱敏
 - [ ] 403/404/426/429/5xx 保留状态与头并带中文 hint

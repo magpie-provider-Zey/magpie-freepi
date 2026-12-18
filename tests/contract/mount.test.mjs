@@ -44,7 +44,7 @@ test("config 钩子提供 provider 与免费静态模型表；用户已配置时
   const provider = cfg.provider.freepi
   assert.equal(provider.name, "free-pi")
   assert.equal(provider.npm, "@ai-sdk/openai-compatible")
-  assert.equal(provider.api, "https://api.freepi.ai/v1")
+  assert.equal(provider.api, "https://inference.freepi.ai/v1")
   assert.equal(provider.searches, false)
   assert.equal(Object.keys(provider.models).length, 9)
   assert.equal("kimi-k3.1-pro" in provider.models, false)
@@ -55,14 +55,21 @@ test("config 钩子提供 provider 与免费静态模型表；用户已配置时
   assert.deepEqual(Object.keys(custom.provider.freepi.models), ["x"])
 })
 
-test("auth 钩子：两条登录方式、单账号并发 1、没有签到入口", async () => {
+test("auth 钩子：API Key + 两条旧版登录方式、单账号并发 1、没有签到入口", async () => {
   const plugin = await pluginModule.FreePiPlugin({}, { fetch: fetchMock().fetchImpl })
   assert.equal(plugin.auth.provider, "freepi")
   assert.equal(plugin.auth.maxConcurrency, 1)
-  assert.equal(plugin.auth.methods.length, 2)
-  assert.match(plugin.auth.methods[0].label, /设备码/u)
-  assert.equal(plugin.auth.methods[0].prompts, undefined)
-  assert.equal(plugin.auth.methods[1].prompts[0].key, "token")
+  assert.equal(plugin.auth.methods.length, 3)
+  const apiKeyMethod = plugin.auth.methods.find((method) => method.type === "api")
+  assert.ok(apiKeyMethod)
+  assert.match(apiKeyMethod.label, /API Key/u)
+  assert.equal(apiKeyMethod.prompts[0].key, "key")
+  const deviceMethod = plugin.auth.methods.find((method) => method.label.includes("设备码"))
+  assert.ok(deviceMethod)
+  assert.equal(deviceMethod.type, "oauth")
+  assert.equal(deviceMethod.prompts, undefined)
+  const pasteMethod = plugin.auth.methods.find((method) => method.label.includes("粘贴"))
+  assert.equal(pasteMethod.prompts[0].key, "token")
   assert.equal(plugin.auth.checkin, undefined)
 })
 
@@ -136,7 +143,8 @@ test("设备码登录：authorize 返回 GitHub URL 和代码说明", async () =
     }),
   })
   const plugin = await pluginModule.FreePiPlugin({}, { fetch: mock.fetchImpl })
-  const flow = await plugin.auth.methods[0].authorize()
+  const deviceMethod = plugin.auth.methods.find((candidate) => candidate.label.includes("设备码"))
+  const flow = await deviceMethod.authorize()
 
   assert.equal(flow.url, "https://github.com/login/device?user_code=ABCD-1234")
   assert.equal(flow.opened, false)

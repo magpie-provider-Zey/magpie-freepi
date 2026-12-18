@@ -27,6 +27,10 @@
 - 新增错误分类中文 hint、文本脱敏、按账号广告/对话节流与 402/403/429 短冷却。
 - 新增 `ads_keepalive` 插件选项、只读钩子不再触发广告、共享目录来源、doctor/CI/测试分层与文档修正；
   仓库改为 `magpie-freepi` 私有包名并移除会发布到公共 npm 的 publish workflow。
+- 0.1.16 新增官方 Inference API / API Key 登录（base `https://inference.freepi.ai/v1`，`Authorization: Bearer`，模型
+  `deepseek-v4.1-flash`，Key 创建页 `https://freepi.ai/dashboard/api`；来源 https://freepi.ai/docs/api 与公开 `/v1/models`），
+  保留旧版 GitHub 登录；新增 `Note from Freepi:` 提示识别与拦截（2xx 改 `403 api_key_required`，流式改 SSE error 帧 + `[DONE]`，
+  原文脱敏含 `ref`），`probe-live.mjs` 默认 dry-run。API Key 路径未用真实 Key 发过请求，未部署到本机安装目录。
 
 ## 声明
 

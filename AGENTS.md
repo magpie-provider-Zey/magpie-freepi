@@ -1,16 +1,17 @@
 # AGENTS.md —— 给 AI 执行者的入口
 
-这个仓库只做一件事：把 free-pi（`api.freepi.ai`）的免费模型池接进 magpie，
+这个仓库只做一件事：把 free-pi（旧版 `api.freepi.ai` + 官方 Inference API `inference.freepi.ai`）的免费模型池接进 magpie，
 取代早期的 Python 反代（原 `freepi-proxy/` 已删除）。
 
 ## 命令
 
 ```bash
-npm test          # 156 个离线测试（tests/unit + tests/contract）
+npm test          # 185 个离线测试（tests/unit + tests/contract）
 npm run check     # 形状 / 选项 / 文档事实 / 无本机路径检查
 npm run doctor    # 只读体检（登录态 / 版本 / 目录 / 广告状态，不发广告或对话）
-npm run probe     # 真机探测（花少量额度）
-# FREEPI_TOKEN=... node scripts/probe-live.mjs
+node scripts/probe-live.mjs               # 默认 dry-run：不联网，只打印端点/模型/模式
+FREEPI_API_KEY=... node scripts/probe-live.mjs --live   # API Key 真机探测（新端点）
+FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（花少量额度，含一次广告）
 # node scripts/probe-live.mjs --accounts <accounts.json | plugin-auth.json>
 ```
 
@@ -29,11 +30,13 @@ npm run probe     # 真机探测（花少量额度）
    - 上游状态码、`code`/`message`、必要头（含 `Retry-After`）不改写、不重试；
    - 仅在 JSON 错误体上追加中文 `hint`（`error.hint` 同步）与 ASCII 头 `x-freepi-error-kind`；
    - `401` 仅在正文/业务码有登录失效证据时加 `X-Magpie-Sign-In: expired`，裸 401 不加头；
-   - `402` 加 `X-Magpie-Sign-In: kept`，保留上游状态与正文。
+   - `402` 加 `X-Magpie-Sign-In: kept`，保留上游状态与正文；
+   - 上游正文出现 `Note from Freepi:` 旧接口限制提示时（见 `src/freepi-note.mjs`）：2xx 改为 `403 api_key_required`（流式为 SSE error 帧 `status:403` + `[DONE]`），非 2xx 保留原状态码并加 `api_key_required` hint/kind；上游原文保留但经 `redactText` 脱敏（含 `ref` 查询参数）；不触发冷却。
 4. **成功的流式 Response 不整段缓冲**：`src/relay.mjs` 在所有 2xx 时交给 `src/echo-model.mjs` /
    `src/sse.mjs` 做逐行 SSE 安全网（`model` 无条件改写为请求的公开模型 id、`reasoning_content` ↔ `reasoning`
-   双写、缺 `[DONE]` 补齐、收到 `[DONE]` 停读并取消上游、首包/空闲超时）；非流式 2xx 解析 JSON 并改写 `model`，
-   非 JSON 原样返回。禁止把整段 SSE 读干再返回。
+   双写、缺 `[DONE]` 补齐、收到 `[DONE]` 停读并取消上游、首包/空闲超时；识别 `Note from Freepi:` 时暂留候选前缀帧、
+   命中后丢弃并输出 SSE error 帧）；非流式 2xx 解析 JSON 并改写 `model`，非 JSON 原样返回，命中提示改 403。
+   禁止把整段 SSE 读干再返回，也禁止把提示当 assistant 文本透传。
 5. **没有 refresh 端点**：token 是 90 天 JWT。不要伪造续期；过期后 401 即可。
 6. **模型表来自官方 CLI 的 `/client-version`**：`src/catalog.mjs` 调
    `GET /client-version`，按 `free` / `usage_x` / `section` / `note` 生成条目，
@@ -58,6 +61,14 @@ npm run probe     # 真机探测（花少量额度）
    （不凭 credit_usd / subscription 放宽）；过滤结果为空时回退原目录；不贴可用性标签，不把内部 `access`
    透传给宿主；顺序为 free_unlimited → free → premium_only。
    `provider.models`、`config.models`、`/v1/models` 共用同一筛选；`/me` 只读走 60 秒缓存，不触发广告/对话。
+7. **官方 Inference API / API Key 模式**：`https://freepi.ai/docs/api` 公开事实为 base URL `https://inference.freepi.ai/v1`、
+   `Authorization: Bearer <YOUR_API_KEY>`、Key 创建页 `https://freepi.ai/dashboard/api`、公开模型只有 `deepseek-v4.1-flash`
+   （`GET /v1/models` 只列它）。`api` 登录方式保存为 magpie 现有 `{type:"api", key}`；Key 绝不打日志/不改写到旧版接口。
+   API Key 模式 loader `baseURL` = `https://inference.freepi.ai/v1`，聊天只带 `Authorization: Bearer`（无旧版
+   `x-client-version`/`x-session-id`/`x-ad-context`/`x-turn-id`），跳过广告与旧版 `/me`，模型目录走 `GET /v1/models`
+   并静态兜底 `deepseek-v4.1-flash-1214`（`api.id = deepseek-v4.1-flash`，默认 true，保留 1M/K 规则）。旧版 OAuth 仍走
+   `https://api.freepi.ai/v1`、32 条目录、广告保活与 CLI 请求头。官方文档未说明旧 GitHub token 可用于新端点（未验证）。
+   `config.provider.freepi.api` 默认写官方新 base；`scripts/probe-live.mjs` 默认 dry-run，`--live` 才发请求。
 
 ## 文件
 
@@ -71,8 +82,9 @@ npm run probe     # 真机探测（花少量额度）
 | `src/catalog.mjs` | `/client-version` 目录拉取、缓存、映射、共享目录 store |
 | `src/availability.mjs` | 按账号权限筛选模型（access + premium credits/perks）、排序 |
 | `src/relay.mjs` | 对话转发、非 2xx 透传 + hint、冷却、流式接入 |
-| `src/echo-model.mjs` | 2xx 响应 `model` 回显归一（统一改为请求的公开 id）、reasoning 双写 |
-| `src/sse.mjs` | 行级 SSE 安全网（`[DONE]`、首包/空闲超时） |
+| `src/echo-model.mjs` | 2xx 响应 `model` 回显归一（统一改为请求的公开 id）、reasoning 双写、Note 流式拦截 |
+| `src/freepi-note.mjs` | `Note from Freepi:` 提示识别、跨帧候选前缀状态 |
+| `src/sse.mjs` | 行级 SSE 安全网（`[DONE]`、首包/空闲超时、暂留候选帧时继续泵） |
 | `src/errors.mjs` | 错误码、中文 hint、OpenAI 形状错误体 |
 | `src/redact.mjs` | 错误/日志/探测输出脱敏 |
 | `src/cooldown.mjs` | 402/403/429 账号短冷却 |
@@ -113,7 +125,7 @@ npm run probe     # 真机探测（花少量额度）
 
 ## 本机现状
 
-- 版本：本机已装插件为 0.1.14 本地补丁（上游 0.1.11 原树 `CLIENT_VERSION` 0.6.23，本地补丁 0.6.36，服务端最低 0.6.28）；包名 `magpie-freepi`；`CLIENT_VERSION` 在 `src/provider.mjs`，补丁台账见 `plugin-patches/magpie-freepi`。
+- 仓库版本：0.1.16 本地补丁（0.1.15 + Freepi Note 拦截 / API Key 新端点）；本机已装插件仍为 0.1.14 本地补丁（未同步，未验证已部署；上游 0.1.11 原树 `CLIENT_VERSION` 0.6.23，本地补丁 0.6.36，服务端最低 0.6.28）；包名 `magpie-freepi`；`CLIENT_VERSION` 在 `src/provider.mjs`，补丁台账见 `plugin-patches/magpie-freepi`。
 - 安装方式：`magpie plugin add github:magpie-provider-Zey/magpie-freepi`（本机目录 `C:\Users\85703\.config\magpie\plugins\node_modules\magpie-freepi`，改代码后 `magpie plugin off/on magpie-freepi`）。
 - provider id：`freepi`；模型前缀：`freepi/<model>`。
 - 已用本机 token 登录，卡片账号 `999AAAXXX`；旧 `freepi-proxy/accounts.json` 已删除。

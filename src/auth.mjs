@@ -2,8 +2,15 @@ import { ORIGIN } from "./provider.mjs"
 import { ApiError, CODES, detailOf, upstreamFailure } from "./errors.mjs"
 import { redactText } from "./redact.mjs"
 
+export function isApiKeyAuth(auth) {
+  if (!auth) return false
+  if (auth.type === "api") return true
+  return Boolean(String(auth.key ?? "").trim()) && !String(auth.access ?? "").trim()
+}
+
 export function tokenOf(auth) {
-  return String(auth?.access || auth?.key || "").trim()
+  const value = isApiKeyAuth(auth) ? (auth?.key ?? auth?.access) : (auth?.access ?? auth?.key)
+  return String(value ?? "").trim()
 }
 
 export function normalizeToken(raw) {

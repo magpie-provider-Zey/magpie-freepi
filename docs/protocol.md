@@ -1,6 +1,21 @@
 # free-pi 协议事实
 
-来源：2026-11-12 起对 api.freepi.ai 与 free-pi-cli（0.6.23 起，本机补丁 0.6.36）的实测与逆向。
+来源：2026-11-12 起对 api.freepi.ai 与 free-pi-cli（0.6.23 起，本机补丁 0.6.36）的实测与逆向；
+2026-12-18 补充官方 Inference API 公开文档（https://freepi.ai/docs/api）与公开 `GET https://inference.freepi.ai/v1/models` 核对。
+
+## 两套端点与认证
+
+- 旧版端点：`https://api.freepi.ai`（模型目录 `/client-version`、用量 `/me`、广告、GitHub 设备码登录、`/v1/chat/completions`）。
+  本次问题中旧端点 200 返回 `Note from Freepi: ...` 文本提示（不是正常模型回答），插件已在响应层拦截，见下文「Freepi Note 拦截」。
+- 官方 Inference API（API Key）：base URL `https://inference.freepi.ai/v1`（Anthropic/Claude Code 用根 `https://inference.freepi.ai`），
+  认证头 `Authorization: Bearer <YOUR_API_KEY>`（`/v1/messages` 也可 `x-api-key`），Key 在 https://freepi.ai/dashboard/api 创建；
+  端点 `POST /v1/chat/completions`、`POST /v1/responses`、`POST /v1/messages`、`GET /v1/models`；公开模型只有 `deepseek-v4.1-flash`。
+  官方文档未说明旧 GitHub 登录 token 可用于新端点，也未说明 API Key 可用于旧版 `/me`、`/client-version`、广告接口（均未验证）。
+- 插件 `isApiKeyAuth(auth)` 用 magpie 认证结构区分：API Key 登录保存 `{type:"api", key}`（不写 `refresh`/`access`），
+  loader `baseURL` 选 `https://inference.freepi.ai/v1`，聊天只带 `Authorization: Bearer`，跳过广告与旧版 `/me`，
+  模型目录走 `GET /v1/models`（失败静态兜底单模型 `deepseek-v4.1-flash-1214`，`api.id = deepseek-v4.1-flash`，默认 true，1M 规则不变）；
+  旧版 OAuth 仍走 `https://api.freepi.ai/v1`、32 条目录与 CLI 请求头。`config.provider.freepi.api` 默认写新 base。
+  API Key 格式/有效期、限流、旧 token 兼容与新端点真实上下文（文档示例写 131072，与现有 1M 归一不一致）均未验证。
 
 ## 通道形状
 
@@ -33,7 +48,7 @@ POST /v1/chat/completions  → OpenAI 兼容对话（流式/非流式）
 
 ## 登录
 
-- 只有一种凭据：Bearer token（JWT，90 天）。没有 refresh_token、没有续期端点。
+- 旧版只有一种凭据：Bearer token（JWT，90 天）。没有 refresh_token、没有续期端点。
 - token 过期后 `/me` 或对话返回 401，magpie 会标记账号并提示重新登录。
 - 设备码流程：`POST /auth/github/device` 发起，callback 轮询 `/auth/token`。
   上游的 pending 不是错误：`authorization_pending` / `slow_down` 继续等；
@@ -42,6 +57,10 @@ POST /v1/chat/completions  → OpenAI 兼容对话（流式/非流式）
   不阻塞把授权 URL 交给 magpie。`consent_version=4`。
 - 轮询时其它非 200（含上游偶发 5xx）继续等，直到设备码过期。
 - `consent_required`（401）表示 consent 没有记录；重新登录会重新提交。
+- API Key 登录：`type:"api"` 方法，prompt key `key`，`authorize` 不发网络请求、返回 `{type:"success", key, metadata:{site:"https://inference.freepi.ai"}}`，
+  由 magpie 保存为 `{type:"api", key}`；不打印 Key、不把 Key 发往旧版 `/me`/广告/`/client-version`。
+  API Key 模式的 `usage` 返回空窗口（官方未公开额度接口）。
+- `scripts/probe-live.mjs` 默认 dry-run；`--live` 才发请求；`FREEPI_API_KEY` 走新端点，`FREEPI_TOKEN` 走旧版。
 
 ## 广告保活
 
@@ -137,6 +156,20 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
   `premium_allowance` / `reward_required` / `ads_required` / `consent_required`）不触发账号冷却。
 - 只有网络错误做一次有限重试（600ms + 0–300ms 抖动）；不支持的端点回 501，不能用 404（会被当成模型不存在而搁置模型）。
 - 错误文本、日志与探测输出统一经 `src/redact.mjs` 脱敏（Bearer/JWT/token 字段/key）；非法 JSON 只报字符数，不回显正文。
+
+## Freepi Note 拦截
+
+- 识别目标：旧端点返回的 `Note from Freepi: this endpoint is for Freepi's own apps...` 提示（含 `create a free API key` /
+  `https://inference.freepi.ai/v1` / `deepseek-v4.1-flash` 签名短语），可能出现在非流式 JSON `content`、SSE `delta`/`message`、
+  `text/plain` 200 正文，或非 2xx 错误正文。
+- 非流式 2xx：解析 JSON 或原文命中后改为 `403` JSON 错误：`error.code = api_key_required`、`error.status = 403`、`error.type = upstream_error`、
+  `error.hint` + 顶层 `hint`（中文，指向 https://freepi.ai/dashboard/api、新 base URL `https://inference.freepi.ai/v1`、模型 `deepseek-v4.1-flash`）、
+  `upstream_message` 保留上游原文但经 `redactText` 脱敏（`ref`/`referral` 查询参数打码、Bearer/JWT 打码），响应头 `x-freepi-error-kind: api_key_required`；不返回 `choices`。
+- 流式 2xx（HTTP 200 头已发送）：`src/echo-model.mjs` 的 line guard 在跨 chunk/多帧中识别：以 `Note from` 开头的候选前缀帧暂留不发；
+  命中签名后继续暂留直到看到 `blocked later.` 或 `[DONE]`/EOF，然后丢弃暂留帧并输出一条 SSE error 帧（`error.code = api_key_required`、
+  `error.status = 403`、`hint`、脱敏后的 `upstream_message`）再补 `data: [DONE]` 并取消上游；若候选只是普通回答（签名不命中）则把暂留帧原样回放。
+- 非 2xx：`classifyUpstream` 优先识别为 `api_key_required`，保留原状态码/`code`/`message`（message 经脱敏），JSON 体加 `hint`/`error.hint` 与
+  `x-freepi-error-kind`，纯文本体返回脱敏后的原文；`api_key_required` 不触发账号冷却；401 命中提示时不写 `X-Magpie-Sign-In: expired`。
 
 ## 额度卡片（宿主契约）
 

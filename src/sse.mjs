@@ -105,7 +105,37 @@ export function transformSseStream(body, transformLine, {
           const hasCr = raw.endsWith("\r")
           const line = hasCr ? raw.slice(0, -1) : raw
           const ending = hasCr ? "\r\n" : "\n"
-          const out = typeof transformLine === "function" ? transformLine(line) : line
+          const out = typeof transformLine === "function" ? transformLine(line, ending) : line
+          if (out && typeof out === "object") {
+            if (out.halt) {
+              await closeWith(controller, out.halt)
+              return
+            }
+            const text = typeof out.raw === "string" ? out.raw : typeof out.line === "string" ? out.line : ""
+            if (text) emit(controller, out.raw !== undefined ? text : text + ending)
+            if (out.done || isDoneLine(line) || (out.raw === undefined && isDoneLine(text))) {
+              sawDone = true
+              // Preserve a blank line from the same chunk that closes the [DONE] event.
+              if (buffer.startsWith("\r\n")) {
+                buffer = buffer.slice(2)
+                emit(controller, "\r\n")
+              } else if (buffer.startsWith("\n")) {
+                buffer = buffer.slice(1)
+                emit(controller, "\n")
+              }
+              closed = true
+              await stopUpstream()
+              try {
+                controller.close()
+              } catch {
+              }
+              return
+            }
+            // Nothing emitted yet (for example a withheld candidate frame): keep pumping
+            // instead of returning from pull with an empty queue, which would stall the reader.
+            if (!text) continue
+            return
+          }
           emit(controller, out + ending)
           if (isDoneLine(line) || isDoneLine(out)) {
             sawDone = true
@@ -144,11 +174,34 @@ export function transformSseStream(body, transformLine, {
         if (result.done) {
           buffer += decoder.decode()
           if (buffer) {
-            const out = typeof transformLine === "function" ? transformLine(buffer) : buffer
-            const finalDone = isDoneLine(buffer) || isDoneLine(out)
-            emit(controller, out)
+            const out = typeof transformLine === "function" ? transformLine(buffer, "") : buffer
+            if (out && typeof out === "object") {
+              if (out.halt) {
+                await closeWith(controller, out.halt)
+                return
+              }
+              const text = typeof out.raw === "string" ? out.raw : typeof out.line === "string" ? out.line : ""
+              if (text) emit(controller, text)
+              if (out.done || isDoneLine(buffer) || (out.raw === undefined && isDoneLine(text))) sawDone = true
+            } else {
+              const finalDone = isDoneLine(buffer) || isDoneLine(out)
+              emit(controller, out)
+              if (finalDone) sawDone = true
+            }
             buffer = ""
-            if (finalDone) sawDone = true
+          }
+          if (typeof transformLine?.flush === "function") {
+            const rest = transformLine.flush()
+            if (rest && typeof rest === "object") {
+              if (rest.halt) {
+                await closeWith(controller, rest.halt)
+                return
+              }
+              if (typeof rest.raw === "string" && rest.raw) emit(controller, rest.raw)
+              if (rest.done) sawDone = true
+            } else if (typeof rest === "string" && rest) {
+              emit(controller, rest)
+            }
           }
           if (supplementDone && !sawDone) emit(controller, eventBoundary() + "data: [DONE]\n\n")
           closed = true

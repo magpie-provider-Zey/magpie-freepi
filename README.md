@@ -6,7 +6,7 @@
 
 ### 免费的模型池也接进来：32 条目录自动同步，看广告保活维持免费额度，流式对话走 OpenAI 兼容 SSE。
 
-[![version](https://img.shields.io/badge/version-0.1.15-111111)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-0.1.16-111111)](CHANGELOG.md)
 [![models](https://img.shields.io/badge/models-32-6ea8fe)](#模型目录)
 [![channel](https://img.shields.io/badge/channel-HTTP-2f81f7)](#通道)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
@@ -20,18 +20,20 @@
 > 非官方插件，与 free-pi / freepi.ai 没有隶属或合作关系。
 > 私人仓库，请勿外传或公开分发。登录即表示同意 free-pi 的条款；免费版靠展示广告维持，并可能用对话训练模型。
 
-把 [magpie](https://usemagpie.ai) 接到 free-pi（freepi.ai）的模型池。`CLIENT_VERSION` 为 **0.6.36**（服务端最低 0.6.28），模型兜底表对齐 2026-12-17 线上目录 32 条。
+把 [magpie](https://usemagpie.ai) 接到 free-pi（freepi.ai）的模型池。`CLIENT_VERSION` 为 **0.6.36**（服务端最低 0.6.28），旧版模型兜底表对齐 2026-12-17 线上目录 32 条；官方 Inference API 支持 **API Key 登录**（base URL `https://inference.freepi.ai/v1`，模型 `deepseek-v4.1-flash`）。
 
 ## 通道
 
-- 入口：free-pi 的 OpenAI 兼容接口，模型目录来自 `/client-version`，用量来自 `/me`。
-- 模型目录：`config` 与 `provider.models` 共用同一份 `/client-version` 目录缓存；登录后跟随线上目录自动更新，目录拉不到时退回随包的 32 条静态表。
+- 入口：旧版 free-pi 端点（`https://api.freepi.ai/v1`）走 GitHub 设备码 / Bearer token；官方 Inference API（`https://inference.freepi.ai/v1`）走 API Key。模型目录旧版来自 `/client-version`，API Key 模式来自 `GET /v1/models`；用量来自 `/me`（仅旧版）。
+- **API Key（官方新端点，推荐）**：官方文档（https://freepi.ai/docs/api）给出 base URL `https://inference.freepi.ai/v1`、`Authorization: Bearer <YOUR_API_KEY>`、Key 在 https://freepi.ai/dashboard/api 创建；公开 `GET /v1/models` 当前只列 `deepseek-v4.1-flash`。插件新增 `api` 登录方式，保存为 magpie 现有 `{type:"api", key}` 结构，不打印 Key、不把 Key 发往旧版 `/me` 或广告接口；API Key 模式不触发广告保活，也不调用旧版 `/client-version`。
+- **旧版端点提示拦截**：若旧端点（`api.freepi.ai`）返回 200 且正文是 `Note from Freepi: ...`（可能出现在非流式 JSON `content`、SSE `delta`/`message` 帧或 `text/plain`），插件不会把它当模型回答透传，而是改为 `403 api_key_required` 错误（流式 200 已发出时改为 SSE error 帧 + `[DONE]`），中文 hint 提示到 https://freepi.ai/dashboard/api 创建 API Key、改用 `https://inference.freepi.ai/v1` 和 `deepseek-v4.1-flash`，上游原文保留但经脱敏（`ref` 等查询参数打码）。非 2xx 的同类提示保留状态码并加 `api_key_required` hint 与脱敏。
+- 模型目录（旧版）：`config` 与 `provider.models` 共用同一份 `/client-version` 目录缓存；登录后跟随线上目录自动更新，目录拉不到时退回随包的 32 条静态表。API Key 模式只使用官方 Inference API 的模型列表，拉不到时静态兜底为 `deepseek-v4.1-flash-1214`（上游 `api.id = deepseek-v4.1-flash`，`api.url = https://inference.freepi.ai/v1`，默认模型）。
 - 流式对话：支持流式与非流式；所有 2xx 成功响应经安全网把 `model` 统一改写为请求的公开模型 id（上游 raw id、`deepseek-ai/...` 等厂商池标签与真实换模型都不透传，旧 raw 请求也归一公开 id），`reasoning_content` ↔ `reasoning` 双写、缺 `[DONE]` 自动补齐、收到 `[DONE]` 立即停读，并有首包与空闲超时。非流式 2xx 即使没有 json content-type 也会尝试解析 JSON 并改写。
 - 只读钩子（`loader` / `provider.models` / `usage`）不触发广告。
 - 同账号的广告与对话串行执行并带小幅抖动。
 - 非 2xx 错误保留状态码、`code` / `message` 与 `Retry-After`，只在 JSON 错误体追加中文 `hint`（`error.hint`）和 `x-freepi-error-kind` 头；插件不自动重试、不自动换号。
-- 冷却：收到 402 / 403 / 429 后进入账号级短冷却（402 为 5 分钟、403 为 1 分钟、429 按 `Retry-After`，上限 30 分钟），期间返回 `429 account_cooldown` 与 `Retry-After`。
-- 错误文本、日志与探测输出统一经 `src/redact.mjs` 脱敏（Bearer / JWT / token 字段）。
+- 冷却：收到 402 / 403 / 429 后进入账号级短冷却（402 为 5 分钟、403 为 1 分钟、429 按 `Retry-After`，上限 30 分钟），期间返回 `429 account_cooldown` 与 `Retry-After`。`api_key_required` 不触发冷却。
+- 错误文本、日志与探测输出统一经 `src/redact.mjs` 脱敏（Bearer / JWT / token 字段 / `ref` 查询参数）。
 
 ## 模型目录
 
@@ -97,9 +99,11 @@
 
 ## 登录与续期
 
-- GitHub 设备码登录：按提示打开页面并输入设备码完成授权。
-- 也可以直接粘贴已有的 Bearer token。
-- 登录态失效时，错误按上游返回原样透传；插件不做自动登录或换号。
+- **API Key（推荐）**：在 https://freepi.ai/dashboard/api 创建免费 API Key，然后在插件里选择「API Key（推荐 · Freepi Inference API）」粘贴。插件把它保存为 magpie 现有 `{type:"api", key}` 认证结构；新端点 base URL 为 `https://inference.freepi.ai/v1`，认证头 `Authorization: Bearer <API_KEY>`，模型用 `deepseek-v4.1-flash`。
+- **旧版 GitHub 设备码登录**：走 `https://api.freepi.ai`，按提示打开页面并输入设备码完成授权（保留给已有账号；官方 API 文档未说明旧 GitHub 登录 token 可用于新 Inference API，未验证）。
+- **粘贴旧版 Bearer token**：粘贴已有 GitHub 登录 JWT（旧版端点）。
+- 旧版登录态失效时，错误按上游返回原样透传；插件不做自动登录或换号。
+- API Key 模式不调用旧版 `/me`（用量卡片返回空窗口），也不触发广告保活；官方 Inference API 是否有额度/广告接口未在公开文档说明。
 
 ## 额度与选项
 
@@ -128,7 +132,9 @@ npm test                 # node --test（tests/unit + tests/contract，离线）
 npm run check            # 形状 / 选项 / 文档事实 / 无本机路径 / 无真 JWT
 npm run doctor           # 只读体检：登录态、CLIENT_VERSION vs min/latest、目录条数、广告状态
 node scripts/doctor.mjs --accounts <accounts.json>
-FREEPI_TOKEN=... npm run probe   # 真机探测（会发一次广告与 chat）
+node scripts/probe-live.mjs            # 默认 dry-run：只打印将调用的端点/模型，不联网
+FREEPI_API_KEY=... node scripts/probe-live.mjs --live   # 真机 API Key 探测（发一次 chat）
+FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（发一次广告与 chat）
 ```
 
 CI（`.github/workflows/test.yml`）在 push / PR 时跑语法检查、`npm test`、`npm run check` 与离线 doctor；真机脚本不进 CI。
@@ -141,10 +147,11 @@ src/provider.mjs          地址、CLIENT_VERSION、静态模型表、实测 MOD
 src/auth.mjs              JWT、身份、设备码登录
 src/client.mjs            所有 HTTP 请求出口、公共请求头、流式首包超时
 src/ads.mjs               广告保活调度器（按账号、串行、可等待空闲）
-src/catalog.mjs           /client-version 目录缓存/映射、default_model、共享目录 store
-src/relay.mjs             对话转发、非 2xx 透传 + hint + 冷却、SSE 接入
-src/echo-model.mjs        2xx 响应 model 回显归一（统一改为请求的公开 id）、reasoning 双写
-src/sse.mjs               行级 SSE 安全网（[DONE]、首包/空闲超时）
+src/catalog.mjs           /client-version 目录缓存/映射、默认模型、共享目录 store、Inference API /v1/models 目录
+src/relay.mjs             对话转发、旧版/API Key 端点选择、非 2xx 透传 + hint + 冷却、SSE 接入
+src/echo-model.mjs        2xx 响应 model 回显归一、reasoning 双写、Freepi Note 流式拦截
+src/freepi-note.mjs       "Note from Freepi: ..." 提示识别与跨帧前缀判定
+src/sse.mjs               行级 SSE 安全网（[DONE]、首包/空闲超时、候选帧暂留）
 src/errors.mjs            错误码、classifyUpstream 中文 hint、错误体
 src/redact.mjs            Bearer/JWT/token 字段脱敏
 src/cooldown.mjs          402/403/429 账号短冷却
@@ -165,6 +172,8 @@ PROVENANCE.md             来源与本地打磨记录
 ## 已知限制
 
 - 上游仓库 2026-12-17 起为 404，无法从上游同步；升级或重装需用本地补丁集重放本地修改，补丁集放在插件包之外。
+- **API Key / 新端点**：只按公开文档与公开 `/v1/models` 核实（base URL、Bearer 头、模型 `deepseek-v4.1-flash`、Key 创建页）；未用真实 API Key 发过对话，未验证 Key 格式/有效期、限流、`/me` 或广告接口、旧 GitHub token 是否可用；官方 `docs/models-and-limits` 的 `Inference API` 是否计入免费无限档未明确。新 API 文档示例写 `max_context_size = 131072`，与现有模型表对 `deepseek-v4.1-flash-1214` 的 1M 归一（`MODEL_LIMITS`）不一致；按要求保留现有 1M/K 规则，真实上下文以实测为准（未在新端点复测）。
+- **旧端点提示拦截**：`Note from Freepi:` 提示在 2xx 非流式响应中改为 `403 api_key_required`；流式响应的 HTTP 200 头已交给宿主，只能改为 SSE error 帧（含 `code/api_key_required`、`status:403`、中文 hint 与脱敏原文）+ `[DONE]`。非 2xx 提示保留原状态码并加 hint。识别依赖 `Note from Freepi:` + 签名短语（`create a free API key` / `this endpoint is for Freepi` / `inference.freepi.ai/v1`），纯文本场景跨多行可识别。
 - 上游原始流式样本未单独抓取：SSE 安全网按 OpenAI 兼容 SSE 规格实现（`[DONE]`、`reasoning_content` / `reasoning`）。2026-12-17 经 3426 流式最小请求验证 `freepi/deepseek-v4.1-flash-1214` HTTP 200，响应 `model` 与 `usage.jsonl` 的 `model`/`served` 均为 `deepseek-v4.1-flash-1214`。现在所有 2xx 响应的 `model` 都无条件改写为请求的公开模型 id（`deepseek-ai/...`、`z-ai/...` 等厂商前缀与未知 raw id 都不透传；旧 raw 请求归一公开 id），`served` 与请求的公开 id 一致；真实换模型不再对外可见。
 - 每模型上下文 / 输出取核实值（见模型目录）；12 个未公开值的模型省略 `limit` 不猜；目录也未提供 efforts，所以不生成 `variants`。上下文/输出值来自公开模型页与 OpenRouter 复核，尚未逐个向上游发请求实测。
 - 402 / 403 / 429 冷却为账号级短冷却（402 5 分钟、403 1 分钟、429 按 `Retry-After` 上限 30 分钟）；模型级 403 不冷却，但连续失败可能让整号短暂等待。

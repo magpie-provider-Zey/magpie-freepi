@@ -1,4 +1,4 @@
-import { ORIGIN, CLIENT_VERSION, CONSENT_VERSION, REQUEST_TIMEOUT_MS, CHAT_TIMEOUT_MS, STREAM_FIRST_CHUNK_TIMEOUT_MS } from "./provider.mjs"
+import { ORIGIN, INFERENCE_ORIGIN, CLIENT_VERSION, CONSENT_VERSION, REQUEST_TIMEOUT_MS, CHAT_TIMEOUT_MS, STREAM_FIRST_CHUNK_TIMEOUT_MS } from "./provider.mjs"
 
 function localeDefaults() {
   try {
@@ -92,6 +92,7 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
     headers,
     accept,
     appHeaders = true,
+    origin = ORIGIN,
     timeout = REQUEST_TIMEOUT_MS,
     firstByteTimeout = 0,
     signal,
@@ -114,7 +115,7 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
       if (!h.has("content-type")) h.set("content-type", "application/json")
     }
 
-    const url = `${ORIGIN}${path}`
+    const url = `${origin}${path}`
     if (Number.isFinite(firstByteTimeout) && firstByteTimeout > 0) {
       return fetchWithHeaderTimeout(fetchImpl, url, { method, headers: h, body: payload }, firstByteTimeout, signal)
     }
@@ -190,7 +191,7 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
       }))
     },
 
-    async chat({ token, bodyText, stream, signal, headers, timeout, firstByteTimeout }) {
+    async chat({ token, bodyText, stream, signal, headers, timeout, firstByteTimeout, origin }) {
       const streaming = stream === true
       return request("/v1/chat/completions", {
         method: "POST",
@@ -198,12 +199,24 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
         rawBody: bodyText,
         accept: streaming ? "text/event-stream" : "application/json",
         headers,
+        origin,
         appHeaders: false,
         // Streaming replaces the 600s total cap with a first-byte timeout + SSE idle timeout.
         timeout: streaming ? 0 : (timeout ?? CHAT_TIMEOUT_MS),
         firstByteTimeout: streaming ? (firstByteTimeout ?? STREAM_FIRST_CHUNK_TIMEOUT_MS) : 0,
         signal,
       })
+    },
+
+    async inferenceModels(token, { signal } = {}) {
+      return readJson(await request("/v1/models", {
+        token,
+        origin: INFERENCE_ORIGIN,
+        accept: "application/json",
+        appHeaders: false,
+        signal,
+        timeout: 10_000,
+      }))
     },
   }
 }

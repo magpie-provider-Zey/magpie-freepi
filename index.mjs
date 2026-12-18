@@ -1,19 +1,22 @@
 import { readFileSync } from "node:fs"
 
 import {
+  API_KEY_DASHBOARD_URL,
   BASE,
   CONSENT_VERSION,
   ICON,
+  INFERENCE_BASE,
+  INFERENCE_ORIGIN,
   PROVIDER,
   PROVIDER_NAME,
   SDK,
-  modelsForProvider,
+  modelsForApiKey,
 } from "./src/provider.mjs"
-import { completeLogin, startDeviceFlow, tokenOf } from "./src/auth.mjs"
+import { completeLogin, isApiKeyAuth, normalizeToken, startDeviceFlow, tokenOf } from "./src/auth.mjs"
 import { createClient } from "./src/client.mjs"
 import { createAdKeeper } from "./src/ads.mjs"
 import { createUsageReader } from "./src/usage.mjs"
-import { createCatalogReader, createCatalogStore } from "./src/catalog.mjs"
+import { createCatalogReader, createCatalogStore, createInferenceCatalogReader } from "./src/catalog.mjs"
 import { filterModelsForAccount } from "./src/availability.mjs"
 import { createRelay } from "./src/relay.mjs"
 import { CODES, errorResponse } from "./src/errors.mjs"
@@ -33,6 +36,7 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
   const usageReader = createUsageReader({ client })
   const catalogStore = createCatalogStore()
   const catalogReader = createCatalogReader({ client, logger: options?.logger, store: catalogStore })
+  const inferenceCatalogReader = createInferenceCatalogReader({ client })
   const adsEnabled = () => adsKeepaliveEnabled(ctx, options)
   // Login is not a read-only hook: only it kicks the launch banner, and only when ads_keepalive is on.
   const complete = (token) => completeLogin(token, { client, adKeeper: adsEnabled() ? adKeeper : null })
@@ -51,7 +55,8 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
       cfg.provider[PROVIDER] ??= {
         name: PROVIDER_NAME,
         npm: SDK,
-        api: BASE,
+        // Official default base URL; legacy OAuth accounts still get BASE from auth.loader.
+        api: INFERENCE_BASE,
         // Same source as provider.models: last live /client-version snapshot, else static fallback.
         // No account yet: show only models usable without premium credits.
         models: filterModelsForAccount(catalogStore.current(), {}),
@@ -68,8 +73,35 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
 
       methods: [
         {
+          type: "api",
+          label: "API Key（推荐 · Freepi Inference API）",
+          get prompts() {
+            return [{
+              type: "text",
+              key: "key",
+              message: `粘贴 Freepi API Key（在 ${API_KEY_DASHBOARD_URL} 创建；官方新 base URL 为 ${INFERENCE_BASE}）`,
+              placeholder: "freepi api key",
+              validate: (value) => {
+                const key = normalizeToken(value)
+                return key.length >= 8 ? undefined : "API Key 太短"
+              },
+            }]
+          },
+          async authorize(inputs) {
+            const key = normalizeToken(inputs?.key ?? inputs?.token ?? "")
+            if (!key) throw new Error("API Key 为空")
+            // Host stores {type:"api", key}: return key without refresh/access. Never log the key.
+            return {
+              type: "success",
+              key,
+              metadata: { site: INFERENCE_ORIGIN, authMode: "api_key" },
+            }
+          },
+        },
+
+        {
           type: "oauth",
-          label: "GitHub 设备码登录（推荐）",
+          label: "GitHub 设备码登录（旧版 api.freepi.ai）",
           async authorize() {
             const flow = await startDeviceFlow({ client })
             const consent = client.consent(flow.sessionId, CONSENT_VERSION)
@@ -94,12 +126,12 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
 
         {
           type: "oauth",
-          label: "粘贴 Bearer token",
+          label: "粘贴旧版 Bearer token（api.freepi.ai）",
           get prompts() {
             return [{
               type: "text",
               key: "token",
-              message: "粘贴 free-pi 的 Bearer token",
+              message: "粘贴 free-pi 的旧版 Bearer token（GitHub 登录 JWT）",
               placeholder: "eyJhbGciOiJIUzI1NiJ9...",
               validate: (value) => (String(value ?? "").trim().length >= 20 ? undefined : "token 太短"),
             }]
@@ -121,8 +153,9 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
 
       async loader(getAuth) {
         const auth = await getAuth()
+        const apiKeyMode = isApiKeyAuth(auth)
         const loaderBase = {
-          baseURL: BASE,
+          baseURL: apiKeyMode ? INFERENCE_BASE : BASE,
           apiKey: "",
         }
         if (!tokenOf(auth)) {
@@ -134,7 +167,17 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
         // Read-only hook: never trigger ads here. Per-turn ads are driven by the relay.
         return {
           ...loaderBase,
-          fetch: createRelay({ getAuth, client, adKeeper, catalogReader, catalogStore, pacing, usageReader, adsEnabled }),
+          fetch: createRelay({
+            getAuth,
+            client,
+            adKeeper,
+            catalogReader,
+            inferenceCatalogReader,
+            catalogStore,
+            pacing,
+            usageReader,
+            adsEnabled,
+          }),
         }
       },
 
@@ -145,6 +188,9 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
         } catch {
           return { error: "读取登录态失败", windows: [] }
         }
+        // API-key auth targets the official Inference API; no documented usage endpoint there.
+        // Never send the API key to the legacy /me endpoint; report empty windows instead.
+        if (isApiKeyAuth(auth)) return { windows: [] }
         return usageReader.read(auth)
       },
     },
@@ -153,6 +199,10 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
       id: PROVIDER,
       async models(_fallback, { auth } = {}) {
         // Read-only hook: never trigger ads here.
+        if (isApiKeyAuth(auth)) {
+          const live = await inferenceCatalogReader.read(auth).catch(() => null)
+          return live && Object.keys(live).length > 0 ? live : modelsForApiKey()
+        }
         let models = catalogStore.current()
         let account = {}
         if (auth && tokenOf(auth)) {

@@ -5,6 +5,7 @@ const PATTERNS = [
   [/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, "$1[REDACTED]"],
   [/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{2,}\b/g, "[REDACTED]"],
   [/([?&])(token|access_token|key|api_key)=[^&\s]+/gi, "$1$2=[REDACTED]"],
+  [/([?&])(ref|referral)=[^&\s,;)\]]+/gi, "$1$2=[REDACTED]"],
   [
     /("?(?:access[_-]?token|refresh[_-]?token|accessToken|refreshToken|id[_-]?token|authorization|api[_-]?key|client[_-]?secret|token)"?\s*[:=]\s*"?)(?!Bearer\b)[^"&\s,;}]+/gi,
     "$1[REDACTED]",

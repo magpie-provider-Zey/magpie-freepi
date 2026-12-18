@@ -1,4 +1,12 @@
-import { CLIENT_VERSION, PUBLIC_MODEL_IDS, modelEntry, modelsForConfig, publicModelIdOf } from "./provider.mjs"
+import {
+  CLIENT_VERSION,
+  OFFICIAL_API_MODEL_ID,
+  PUBLIC_MODEL_IDS,
+  modelEntry,
+  modelsForConfig,
+  modelsFromInferenceIds,
+  publicModelIdOf,
+} from "./provider.mjs"
 import { tokenOf } from "./auth.mjs"
 import { messageOfBody } from "./errors.mjs"
 import { redactText } from "./redact.mjs"
@@ -279,4 +287,73 @@ export function createCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtl
   }
 
   return { read, versionStatus: () => versionState }
+}
+
+function inferenceIdsOf(data) {
+  const list = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : []
+  const ids = []
+  for (const item of list) {
+    const id = String(typeof item === "string" ? item : item?.id ?? "").trim()
+    if (id) ids.push(id)
+  }
+  return ids
+}
+
+/**
+ * Catalog for API-key auth: reads the official Inference API `GET /v1/models`
+ * (inference.freepi.ai) instead of the legacy `/client-version` endpoint.
+ * Returns null on failure so callers can fall back to modelsForApiKey().
+ */
+export function createInferenceCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtlMs = CATALOG_FAILURE_TTL_MS, now = () => Date.now() } = {}) {
+  if (!client) throw new Error("createInferenceCatalogReader 需要 client")
+
+  const cache = new Map()
+  const inflight = new Map()
+  const failures = new Map()
+
+  async function fetchModels(token) {
+    const running = inflight.get(token)
+    if (running) return running
+    const task = (async () => {
+      const res = await client.inferenceModels(token)
+      if (res.status !== 200 || !res.data) {
+        const message = redactText(messageOfBody(res.data))
+        throw new Error(`/v1/models HTTP ${res.status}${message ? ` · ${message.slice(0, 120)}` : ""}`)
+      }
+      return modelsFromInferenceIds(inferenceIdsOf(res.data), { defaultId: OFFICIAL_API_MODEL_ID })
+    })().finally(() => inflight.delete(token))
+    inflight.set(token, task)
+    return task
+  }
+
+  async function read(auth) {
+    const token = tokenOf(auth)
+    if (!token) return null
+    const hit = cache.get(token)
+    if (hit && now() - hit.at < ttlMs) return hit.models
+    const failedAt = failures.get(token)
+    if (failedAt && now() - failedAt.at < failureTtlMs) return hit?.models ?? null
+    if (hit) {
+      fetchModels(token)
+        .then((models) => {
+          cache.set(token, { at: now(), models })
+          failures.delete(token)
+        })
+        .catch(() => {
+          failures.set(token, { at: now() })
+        })
+      return hit.models
+    }
+    try {
+      const models = await fetchModels(token)
+      cache.set(token, { at: now(), models })
+      failures.delete(token)
+      return models
+    } catch {
+      failures.set(token, { at: now() })
+      return null
+    }
+  }
+
+  return { read }
 }
