@@ -4,14 +4,14 @@
 
 # free-pi for magpie
 
-### 免费的模型池也接进来：32 条目录自动同步，看广告保活维持免费额度，流式对话走 OpenAI 兼容 SSE。
+### 免费的模型池也接进来：目录自动同步，看广告保活维持免费额度，流式对话走 OpenAI 兼容 SSE。
 
 [![version](https://img.shields.io/badge/version-0.1.16-111111)](CHANGELOG.md)
-[![models](https://img.shields.io/badge/models-32-6ea8fe)](#模型目录)
+[![models](https://img.shields.io/badge/models-catalog-6ea8fe)](#模型目录)
 [![channel](https://img.shields.io/badge/channel-HTTP-2f81f7)](#通道)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>@baijiu666/magpie-freepi</code> 0.1.11（<code>baijiu666/magpie-FreePI</code>，commit <code>97b8de5</code>，上游已 404） · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
+<sub>私人仓库 · 仅限受邀成员使用 · 基于 <code>@baijiu666/magpie-freepi</code> 0.1.11（<code>baijiu666/magpie-FreePI</code>） · 维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
 
 </div>
 
@@ -20,14 +20,14 @@
 > 非官方插件，与 free-pi / freepi.ai 没有隶属或合作关系。
 > 私人仓库，请勿外传或公开分发。登录即表示同意 free-pi 的条款；免费版靠展示广告维持，并可能用对话训练模型。
 
-把 [magpie](https://usemagpie.ai) 接到 free-pi（freepi.ai）的模型池。`CLIENT_VERSION` 为 **0.6.36**（服务端最低 0.6.28），旧版模型兜底表对齐 2026-12-17 线上目录 32 条；官方 Inference API 支持 **API Key 登录**（base URL `https://inference.freepi.ai/v1`，模型 `deepseek-v4.1-flash`）。
+把 [magpie](https://usemagpie.ai) 接到 free-pi（freepi.ai）的模型池。`CLIENT_VERSION` 为 **0.6.36**（服务端最低 0.6.28）；旧版模型目录优先读取线上 `/client-version`，拉不到时使用随包静态兜底表；官方 Inference API 支持 **API Key 登录**（base URL `https://inference.freepi.ai/v1`，模型 `deepseek-v4.1-flash`）。
 
 ## 通道
 
 - 入口：旧版 free-pi 端点（`https://api.freepi.ai/v1`）走 GitHub 设备码 / Bearer token；官方 Inference API（`https://inference.freepi.ai/v1`）走 API Key。模型目录旧版来自 `/client-version`，API Key 模式来自 `GET /v1/models`；用量来自 `/me`（仅旧版）。
-- **API Key（官方新端点，推荐）**：官方文档（https://freepi.ai/docs/api）给出 base URL `https://inference.freepi.ai/v1`、`Authorization: Bearer <YOUR_API_KEY>`、Key 在 https://freepi.ai/dashboard/api 创建；公开 `GET /v1/models` 当前只列 `deepseek-v4.1-flash`。插件新增 `api` 登录方式，保存为 magpie 现有 `{type:"api", key}` 结构，不打印 Key、不把 Key 发往旧版 `/me` 或广告接口；API Key 模式不触发广告保活，也不调用旧版 `/client-version`。
-- **旧版端点提示拦截**：若旧端点（`api.freepi.ai`）返回 200 且正文是 `Note from Freepi: ...`（可能出现在非流式 JSON `content`、SSE `delta`/`message` 帧或 `text/plain`），插件不会把它当模型回答透传，而是改为 `403 api_key_required` 错误（流式 200 已发出时改为 SSE error 帧 + `[DONE]`），中文 hint 提示到 https://freepi.ai/dashboard/api 创建 API Key、改用 `https://inference.freepi.ai/v1` 和 `deepseek-v4.1-flash`，上游原文保留但经脱敏（`ref` 等查询参数打码）。非 2xx 的同类提示保留状态码并加 `api_key_required` hint 与脱敏。
-- 模型目录（旧版）：`config` 与 `provider.models` 共用同一份 `/client-version` 目录缓存；登录后跟随线上目录自动更新，目录拉不到时退回随包的 32 条静态表。API Key 模式只使用官方 Inference API 的模型列表，拉不到时静态兜底为 `deepseek-v4.1-flash-1214`（上游 `api.id = deepseek-v4.1-flash`，`api.url = https://inference.freepi.ai/v1`，默认模型）。
+- **API Key（官方 Inference API，推荐）**：官方文档（https://freepi.ai/docs/api）给出 base URL `https://inference.freepi.ai/v1`、`Authorization: Bearer <YOUR_API_KEY>`、Key 在 https://freepi.ai/dashboard/api 创建；公开 `GET /v1/models` 返回 `deepseek-v4.1-flash`。插件提供 `api` 登录方式，保存为 magpie 现有 `{type:"api", key}` 结构，不打印 Key、不把 Key 发往旧版 `/me` 或广告接口；API Key 模式不触发广告保活，也不调用旧版 `/client-version`。
+- **旧版端点提示拦截**：若旧端点（`api.freepi.ai`）返回 200 且正文是 `Note from Freepi: ...`（可能位于非流式 JSON `content`、SSE `delta`/`message` 帧或 `text/plain`），插件不会把它当模型回答透传，而是改为 `403 api_key_required` 错误（流式响应发出 HTTP 200 头后改为 SSE error 帧 + `[DONE]`），中文 hint 提示到 https://freepi.ai/dashboard/api 创建 API Key、改用 `https://inference.freepi.ai/v1` 和 `deepseek-v4.1-flash`，上游原文保留但经脱敏（`ref` 等查询参数打码）。非 2xx 的同类提示保留状态码并加 `api_key_required` hint 与脱敏。
+- 模型目录（旧版）：`config` 与 `provider.models` 共用同一份 `/client-version` 目录缓存；登录后跟随线上目录自动更新，目录拉不到时退回随包的静态兜底表。API Key 模式只使用官方 Inference API 的模型列表，拉不到时静态兜底为 `deepseek-v4.1-flash-1214`（上游 `api.id = deepseek-v4.1-flash`，`api.url = https://inference.freepi.ai/v1`，默认模型）。
 - 流式对话：支持流式与非流式；所有 2xx 成功响应经安全网把 `model` 统一改写为请求的公开模型 id（上游 raw id、`deepseek-ai/...` 等厂商池标签与真实换模型都不透传，旧 raw 请求也归一公开 id），`reasoning_content` ↔ `reasoning` 双写、缺 `[DONE]` 自动补齐、收到 `[DONE]` 立即停读，并有首包与空闲超时。非流式 2xx 即使没有 json content-type 也会尝试解析 JSON 并改写。
 - 只读钩子（`loader` / `provider.models` / `usage`）不触发广告。
 - 同账号的广告与对话串行执行并带小幅抖动。
@@ -37,7 +37,7 @@
 
 ## 模型目录
 
-静态兜底表 `MODEL_DEFS` 对应 2026-12-17 线上 `/client-version` 的 32 条；运行时优先线上目录，默认模型取目录的 `default_model`（当前 `particle`）。上下文/输出取 2026-12-18 核实的真实值。
+静态兜底表 `MODEL_DEFS` 为随包的内置目录，运行时优先线上 `/client-version` 目录，实际模型列表以账号目录为准；默认模型取目录的 `default_model`（静态表中为 `particle`）。
 
 | 模型 id | 显示名 | 免费 | 倍率 | 输入 |
 |---|---|---|---|---|
@@ -74,22 +74,22 @@
 | `ultra-ultra-fast-credits` | Ultra Ultra Fast (credits) | 否 | x2.6 | 文本 |
 | `uncensored-1.2` | Uncensored 1.2 · Defense | 否 | x24 | 文本 |
 
-- 上下文 / 输出取 2026-12-18 核实的真实值（来源 `freepi.ai/models/compare.md`，并用 `/client-version` 的 `stats_id` 在 OpenRouter 复核）：20 个有公开值的模型按实测写入；真实上下文 >= 1,000,000 的 17 个统一写 `limit.context = 1,000,000`（前端显示 1M，不写 1,048,576/1,050,000），不加上下文 tag；3 个不足 1M 的保留真实上下文并带 K 值 tag：`gpt-oss-20b` 131K、`ling-3.0-flash` 262K、`solar-pro-4` 524K（已有其他 tag 时合并为 `K值 · 原tag`，总长不超过 16 字；无上下文 tag 时原 tag 也截到 16 字，按码点截断不拆代理对）。其余 12 个没有公开上下文/输出值，省略 `limit` 不猜（CLI 的 200000/32768 是压缩预算，不是真实窗口）。目录若提供 `context_window` / `context_length` / `max_input_tokens` / `max_output_tokens` / `reasoning_efforts` 则优先于静态表；当前目录不提供，所以 `capabilities.efforts` 为空数组、不生成 `variants`。`reasoning=true`、`toolcall=true`、cost 0。
-- 输入模态按 `MODEL_INPUTS` 标出 4 个多模态模型（`deepseek-v4.1-flash-1214`、`glm-5.3-flash`、`kimi-k3.1-pro`、`mimo-v2.6-flash`）；CLI 自己走 vision 工具所以 CLI 配置写 text-only，magpie 直接透传图片。
+- 上下文 / 输出值来源为公开模型页 `freepi.ai/models/compare.md`，并用 `/client-version` 的 `stats_id` 在 OpenRouter 复核：有公开值的模型写入 `MODEL_LIMITS`；上下文 >= 1,000,000 的统一写 `limit.context = 1,000,000`（前端显示 1M，不写 1,048,576/1,050,000），不加上下文 tag；不足 1M 的保留真实上下文并带 K 值 tag：`gpt-oss-20b` 131K、`ling-3.0-flash` 262K、`solar-pro-4` 524K（已有其他 tag 时合并为 `K值 · 原tag`，总长不超过 16 字；无上下文 tag 时原 tag 也截到 16 字，按码点截断不拆代理对）。没有公开上下文/输出值的模型省略 `limit` 不猜（CLI 的 200000/32768 是压缩预算，不是真实窗口）。目录条目若提供 `context_window` / `context_length` / `max_input_tokens` / `max_output_tokens` / `reasoning_efforts` 则优先于静态表；未提供 `reasoning_efforts` 时 `capabilities.efforts` 为空数组、不生成 `variants`。`reasoning=true`、`toolcall=true`、cost 0。
+- 输入模态按 `MODEL_INPUTS` 标出多模态模型（`deepseek-v4.1-flash-1214`、`glm-5.3-flash`、`kimi-k3.1-pro`、`mimo-v2.6-flash`）；CLI 自己走 vision 工具所以 CLI 配置写 text-only，magpie 直接透传图片。
 - 公开模型 id 与上游 raw id 分开：`deepseek-v4.1-flash-1214` 是 Magpie 显示/路由的 id，`api.id` 仍是上游 `deepseek-v4.1-flash`；请求转发自动把公开 id 映射回 raw id，旧的 `freepi/deepseek-v4.1-flash` 请求仍兼容。
-- 显示名统一清理为规范名（如 `GLM-5.3-Flash`、`Kimi K3.1 Pro`、`Amazon Ergo 1.0`、`DeepSeek V4.1 Flash 1017 Ultrafast`），所有显示名的字母数字都包含对应公开 id，Magpie UI 不再在名称旁打印 raw id；`Kimi K3.1 Pro` 仍走 premium credits（x15）。
+- 显示名统一清理为规范名（如 `GLM-5.3-Flash`、`Kimi K3.1 Pro`、`Amazon Ergo 1.0`、`DeepSeek V4.1 Flash 1017 Ultrafast`），所有显示名的字母数字都包含对应公开 id，Magpie UI 不在名称旁打印 raw id；`Kimi K3.1 Pro` 走 premium credits（x15）。
 
 ### 按账号权限显示模型
 
-上游目录每个模型带 `access` 字段，插件按当前账号的权限与额度筛选模型列表，不贴可用性标签（只有 <1M 模型带上下文 K tag）：
+上游目录每个模型带 `access` 字段，插件按账号的权限与额度筛选模型列表，不贴可用性标签（只有 <1M 模型带上下文 K tag）：
 
-| `access` | 数量 | 谁能看到 |
-|---|---:|---|
-| `free_unlimited` | 3 | 所有账号（Particle-1、DeepSeek V4.1 Flash 1214、GLM-5.3-Flash） |
-| `free` | 6 | 今日额度未耗尽，或有 bonus / 钱包余额的账号（每日免费额度模型） |
-| `premium_only` | 23 | 只有 `/me` 返回 `premium_credits > 0`（或有对应 active perk）的账号 |
+| `access` | 谁能看到 |
+|---|---|
+| `free_unlimited` | 所有账号（Particle-1、DeepSeek V4.1 Flash 1214、GLM-5.3-Flash） |
+| `free` | 每日额度未耗尽，或有 bonus / 钱包余额的账号（每日免费额度模型） |
+| `premium_only` | 只有 `/me` 返回 `premium_credits > 0`（或有对应 active perk）的账号 |
 
-- 未登录或没有 premium credits 的账号只看到 9 个免费模型；有 premium credits 的账号看到全部 32 个。
+- 未登录或没有 premium credits 的账号只看到 `free_unlimited` 与 `free` 模型；有 premium credits 的账号按权限看到 `premium_only` 模型。
 - `free` 模型在账号已知且 `remaining_credits_today <= 0`，且 `bonus_credits` / `regular_wallet_credits` / `credit_usd` 都没有余额时隐藏（`free_unlimited` 不受影响；premium credits 不垫付 `free` 模型）。
 - `premium_only` 只认 `premium_credits > 0` 或覆盖该模型的 active perk；旧响应缺 `premium_credits` 时保守隐藏，不凭 `credit_usd` / `subscription` 列出。
 - 过滤结果为空时回退原目录（仍剥离内部 `access`、保留 tag），模型列表不会变成 0 个。
@@ -99,15 +99,15 @@
 
 ## 登录与续期
 
-- **API Key（推荐）**：在 https://freepi.ai/dashboard/api 创建免费 API Key，然后在插件里选择「API Key（推荐 · Freepi Inference API）」粘贴。插件把它保存为 magpie 现有 `{type:"api", key}` 认证结构；新端点 base URL 为 `https://inference.freepi.ai/v1`，认证头 `Authorization: Bearer <API_KEY>`，模型用 `deepseek-v4.1-flash`。
-- **旧版 GitHub 设备码登录**：走 `https://api.freepi.ai`，按提示打开页面并输入设备码完成授权（保留给已有账号；官方 API 文档未说明旧 GitHub 登录 token 可用于新 Inference API，未验证）。
+- **API Key（推荐）**：在 https://freepi.ai/dashboard/api 创建免费 API Key，然后在插件里选择「API Key（推荐 · Freepi Inference API）」粘贴。插件把它保存为 magpie 现有 `{type:"api", key}` 认证结构；端点 base URL 为 `https://inference.freepi.ai/v1`，认证头 `Authorization: Bearer <API_KEY>`，模型用 `deepseek-v4.1-flash`。
+- **旧版 GitHub 设备码登录**：走 `https://api.freepi.ai`，按提示打开页面并输入设备码完成授权（保留给已有账号；官方 API 文档未说明旧 GitHub 登录 token 可用于 Inference API）。
 - **粘贴旧版 Bearer token**：粘贴已有 GitHub 登录 JWT（旧版端点）。
 - 旧版登录态失效时，错误按上游返回原样透传；插件不做自动登录或换号。
-- API Key 模式不调用旧版 `/me`（用量卡片返回空窗口），也不触发广告保活；官方 Inference API 是否有额度/广告接口未在公开文档说明。
+- API Key 模式不调用旧版 `/me`（用量卡片返回空窗口），也不触发广告保活；官方 Inference API 的额度/广告接口未见于公开文档。
 
 ## 额度与选项
 
-用量卡片显示今日剩余额度，读取过程只读，不触发广告。
+用量卡片显示每日剩余额度，读取过程只读，不触发广告。
 
 | 选项 | 作用 | 默认 |
 |---|---|---|
@@ -123,27 +123,27 @@
 magpie plugin add github:magpie-provider-Zey/magpie-freepi
 ```
 
-包名：`magpie-freepi`。仓库是私有的，本机 git 需要具备对应 GitHub 授权，例如先执行 `gh auth login`。作为 magpie 插件加载后，在供应商列表里选择 **free-pi**，按提示登录即可。
+包名：`magpie-freepi`。仓库是私有的，本地 git 需要具备对应 GitHub 授权，例如先执行 `gh auth login`。作为 magpie 插件加载后，在供应商列表里选择 **free-pi**，按提示登录即可。
 
 在插件根目录运行：
 
 ```bash
 npm test                 # node --test（tests/unit + tests/contract，离线）
-npm run check            # 形状 / 选项 / 文档事实 / 无本机路径 / 无真 JWT
+npm run check            # 形状 / 选项 / 文档事实 / 无本地路径 / 无真 JWT
 npm run doctor           # 只读体检：登录态、CLIENT_VERSION vs min/latest、目录条数、广告状态
 node scripts/doctor.mjs --accounts <accounts.json>
 node scripts/probe-live.mjs            # 默认 dry-run：只打印将调用的端点/模型，不联网
-FREEPI_API_KEY=... node scripts/probe-live.mjs --live   # 真机 API Key 探测（发一次 chat）
-FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（发一次广告与 chat）
+FREEPI_API_KEY=... node scripts/probe-live.mjs --live   # 联网 API Key 探测（发一次 chat）
+FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版联网探测（发一次广告与 chat）
 ```
 
-CI（`.github/workflows/test.yml`）在 push / PR 时跑语法检查、`npm test`、`npm run check` 与离线 doctor；真机脚本不进 CI。
+CI（`.github/workflows/test.yml`）在 push / PR 时跑语法检查、`npm test`、`npm run check` 与离线 doctor；联网脚本不进 CI。
 
 ## 目录结构
 
 ```text
 index.mjs                 插件钩子装配（config / auth / provider）
-src/provider.mjs          地址、CLIENT_VERSION、静态模型表、实测 MODEL_LIMITS、公开 id/显示名映射、模态、超时常量
+src/provider.mjs          地址、CLIENT_VERSION、静态模型表、MODEL_LIMITS、公开 id/显示名映射、模态、超时常量
 src/auth.mjs              JWT、身份、设备码登录
 src/client.mjs            所有 HTTP 请求出口、公共请求头、流式首包超时
 src/ads.mjs               广告保活调度器（按账号、串行、可等待空闲）
@@ -160,10 +160,10 @@ src/options.mjs           ads_keepalive 选项声明与读取
 src/usage.mjs             /me → 额度窗口（只读）
 scripts/check.mjs         形状 / 选项 / 文档事实 / 敏感模式检查
 scripts/doctor.mjs        只读体检（登录态、版本、目录、广告状态）
-scripts/probe-live.mjs    真机探测（会发广告与 chat）
+scripts/probe-live.mjs    联网探测（会发广告与 chat）
 tests/unit/               单元测试
 tests/contract/           钩子与 relay 契约测试
-tests/live/               真机脚本说明（不进 CI）
+tests/live/               联网脚本说明（不进 CI）
 docs/protocol.md          协议证据
 assets/icon.svg           本地 README / 插件图标
 PROVENANCE.md             来源与本地打磨记录
@@ -171,13 +171,12 @@ PROVENANCE.md             来源与本地打磨记录
 
 ## 已知限制
 
-- 上游仓库 2026-12-17 起为 404，无法从上游同步；升级或重装需用本地补丁集重放本地修改，补丁集放在插件包之外。
-- **API Key / 新端点**：只按公开文档与公开 `/v1/models` 核实（base URL、Bearer 头、模型 `deepseek-v4.1-flash`、Key 创建页）；未用真实 API Key 发过对话，未验证 Key 格式/有效期、限流、`/me` 或广告接口、旧 GitHub token 是否可用；官方 `docs/models-and-limits` 的 `Inference API` 是否计入免费无限档未明确。新 API 文档示例写 `max_context_size = 131072`，与现有模型表对 `deepseek-v4.1-flash-1214` 的 1M 归一（`MODEL_LIMITS`）不一致；按要求保留现有 1M/K 规则，真实上下文以实测为准（未在新端点复测）。
-- **旧端点提示拦截**：`Note from Freepi:` 提示在 2xx 非流式响应中改为 `403 api_key_required`；流式响应的 HTTP 200 头已交给宿主，只能改为 SSE error 帧（含 `code/api_key_required`、`status:403`、中文 hint 与脱敏原文）+ `[DONE]`。非 2xx 提示保留原状态码并加 hint。识别依赖 `Note from Freepi:` + 签名短语（`create a free API key` / `this endpoint is for Freepi` / `inference.freepi.ai/v1`），纯文本场景跨多行可识别。
-- 上游原始流式样本未单独抓取：SSE 安全网按 OpenAI 兼容 SSE 规格实现（`[DONE]`、`reasoning_content` / `reasoning`）。2026-12-17 经 3426 流式最小请求验证 `freepi/deepseek-v4.1-flash-1214` HTTP 200，响应 `model` 与 `usage.jsonl` 的 `model`/`served` 均为 `deepseek-v4.1-flash-1214`。现在所有 2xx 响应的 `model` 都无条件改写为请求的公开模型 id（`deepseek-ai/...`、`z-ai/...` 等厂商前缀与未知 raw id 都不透传；旧 raw 请求归一公开 id），`served` 与请求的公开 id 一致；真实换模型不再对外可见。
-- 每模型上下文 / 输出取核实值（见模型目录）；12 个未公开值的模型省略 `limit` 不猜；目录也未提供 efforts，所以不生成 `variants`。上下文/输出值来自公开模型页与 OpenRouter 复核，尚未逐个向上游发请求实测。
+- 本仓库以本地补丁集维护（补丁集放在插件包之外）；升级或重装需用补丁集重放本地修改，不从上游直接同步。
+- **API Key 模式**：按公开文档实现（base URL `https://inference.freepi.ai/v1`、Bearer 头、模型 `deepseek-v4.1-flash`、Key 创建页 `https://freepi.ai/dashboard/api`）；Key 的格式与有效期、限流、官方 Inference API 的 `/me` 或广告接口、旧 GitHub 登录 token 是否可用于官方 Inference API，公开文档未说明。官方 `docs/models-and-limits` 未明确 Inference API 是否计入免费无限档。官方 API 文档示例写 `max_context_size = 131072`，与模型表对 `deepseek-v4.1-flash-1214` 的 1M 归一（`MODEL_LIMITS`）不一致；模型表保留 1M/K 规则，真实上下文以服务端为准。
+- **旧端点提示拦截**：`Note from Freepi:` 提示在 2xx 非流式响应中改为 `403 api_key_required`；流式响应发出 HTTP 200 头后，只能改为 SSE error 帧（含 `code/api_key_required`、`status:403`、中文 hint 与脱敏原文）+ `[DONE]`。非 2xx 提示保留原状态码并加 hint。识别依赖 `Note from Freepi:` + 签名短语（`create a free API key` / `this endpoint is for Freepi` / `inference.freepi.ai/v1`），纯文本场景跨多行可识别。
+- 所有 2xx 响应的 `model` 都无条件改写为请求的公开模型 id（`deepseek-ai/...`、`z-ai/...` 等厂商前缀与未知 raw id 都不透传；旧 raw 请求归一公开 id），`served` 与请求的公开 id 一致；上游真实换模型不对外可见。
+- 模型上下文/输出值来自公开模型页与 OpenRouter 复核（见模型目录）；没有公开值的模型省略 `limit` 不猜；目录未提供 `reasoning_efforts` 时不生成 `variants`。
 - 402 / 403 / 429 冷却为账号级短冷却（402 5 分钟、403 1 分钟、429 按 `Retry-After` 上限 30 分钟）；模型级 403 不冷却，但连续失败可能让整号短暂等待。
-- 0.6.36 下广告保活与真机流式长连接只在离线 mock 覆盖，真实上游行为未验证；`deepseek-v4.1-flash-1214`（上游 `deepseek-v4.1-flash`）实际后端版本需另跑指纹确认。
 - 关闭 `ads_keepalive` 后插件不发任何广告请求，免费额度可能无法保活。
 
 ## 许可与来源
