@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.18 本地打磨 r11 — 2026-12-21（未发布）
+
+处理流式 2xx 命中旧接口 `Note from Freepi:` 提示时仍让 Claude Desktop 显示「API 出现错误」的问题：
+
+- 根因：stream 请求在上游返回 200 头后先向 magpie 返回 HTTP 200，命中提示时只能在 SSE 里发 error 帧；magpie 对 200 不算失败、不会换组内下一个成员（routing 日志 `tries` 只有 `freepi:200` + error，`retryable` 对 403 会换人）。
+- `src/echo-model.mjs`：line guard 新增 `decided` / `note` 状态；`rewriteServedModelResponse` 在 `looksSse` 分支先预读开头帧直到判定「不是提示」（或 `[DONE]` / EOF），命中提示直接返回真正的 `403 api_key_required` JSON（并取消上游），不再先发 200 + SSE error 帧；普通回答把已读帧原样回放后继续流式。纯 role / 空内容帧与 SSE `event:`/`id:`/`retry:`/注释行不会提前判定；普通回答已流出后正文才出现提示时仍按 SSE error 帧截断。
+- `src/relay.mjs`：无需改动；`onNote` 冷却与 403 响应链路复用。
+- 测试：`tests/contract/note-guard.test.mjs`、`tests/contract/api-key.test.mjs` 更新为流式命中即 403；新增 role-only 正常流保留全部帧、`event:` 元数据行后再命中提示、普通回答流出后提示仍截断等用例；`node --test` 192/192 通过。
+- 文档：`README.md`、`AGENTS.md`、`ERROR-CODES.md`、`NOTICE.md`、`docs/protocol.md`、`PROVENANCE.md` 同步；版本 0.1.18。
+- 未验证：未发真实上游请求验证；普通流式回答的响应头会等到第一段可判定内容到达才发出（通常即首字，最长受首包 60 秒超时约束）。
+
+## 0.1.17 本地打磨 r10 — 2026-12-21（未发布）
+
+处理旧接口 200 正文偶尔返回 `Note from Freepi:` 限制提示时，单次请求要等 9–76 秒才失败换人的问题：
+
+- 根因：命中提示后 `src/relay.mjs` 已在 2xx 分支先调用 `cooldown.noteSuccess(token)`，且 2xx 拦截路径从不记失败冷却；下一次路由继续把请求发给旧接口账号，再次等几十秒才失败。
+- `src/echo-model.mjs`：`rewriteServedModelResponse` 新增 `onNote` 回调，非流式命中提示、流式 line guard 命中并输出 SSE error 帧时各回调一次（只回调一次，回调异常不影响拦截）；流式签名短语命中时立即停读并取消上游，不再等 `blocked later.`、4000 字或 EOF。
+- `src/relay.mjs`：2xx 分支拿到响应后不再先清冷却；未命中提示才 `noteSuccess(token)`，命中提示经 `cooldown.noteFailure(token, 403, null, { code: "api_key_required" })` 记冷却。
+- `src/cooldown.mjs`：新增 `DEFAULT_COOLDOWN_API_KEY_MS = 1 分钟` 与 `cooldownApiKeyMs` 选项；403 的 `api_key_required` 走该窗口（通用 403 仍 1 分钟；非 2xx 的 `api_key_required` 仍由 relay 跳过、不冷却）。
+- 测试：新增非流式/SSE 命中后冷却与快速失败用例、签名命中上游挂起即停用例、`api_key_required` 冷却窗口用例；`node --test` 189/189 通过。
+- 文档：`README.md`、`AGENTS.md`、`NOTICE.md`、`PROVENANCE.md` 同步；版本 0.1.17。
+
 ## 0.1.16 本地打磨 r9 — 2026-12-18（未发布）
 
 处理 free-pi 旧接口返回的 `Note from Freepi: ...` 提示（此前被当正常模型回答透传），并接入官方 Inference API / API Key：

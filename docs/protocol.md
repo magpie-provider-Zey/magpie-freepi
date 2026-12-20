@@ -154,6 +154,7 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
 - 按账号短冷却：402 冷却 5 分钟、403（通用/风控）1 分钟、429 按 `Retry-After`（缺省 60 秒，上限 30 分钟）；
   冷却期内在本地回 429 `account_cooldown` + `Retry-After`，不发上游。模型级 403（`model_requires_credits` /
   `premium_allowance` / `reward_required` / `ads_required` / `consent_required`）不触发账号冷却。
+  2xx 命中旧接口 `Note from Freepi:` 提示并按 `api_key_required` 拦截后冷却 1 分钟（`DEFAULT_COOLDOWN_API_KEY_MS`）。
 - 只有网络错误做一次有限重试（600ms + 0–300ms 抖动）；不支持的端点回 501，不能用 404（会被当成模型不存在而搁置模型）。
 - 错误文本、日志与探测输出统一经 `src/redact.mjs` 脱敏（Bearer/JWT/token 字段/key）；非法 JSON 只报字符数，不回显正文。
 
@@ -165,11 +166,14 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
 - 非流式 2xx：解析 JSON 或原文命中后改为 `403` JSON 错误：`error.code = api_key_required`、`error.status = 403`、`error.type = upstream_error`、
   `error.hint` + 顶层 `hint`（中文，指向 https://freepi.ai/dashboard/api、新 base URL `https://inference.freepi.ai/v1`、模型 `deepseek-v4.1-flash`）、
   `upstream_message` 保留上游原文但经 `redactText` 脱敏（`ref`/`referral` 查询参数打码、Bearer/JWT 打码），响应头 `x-freepi-error-kind: api_key_required`；不返回 `choices`。
-- 流式 2xx（HTTP 200 头已发送）：`src/echo-model.mjs` 的 line guard 在跨 chunk/多帧中识别：以 `Note from` 开头的候选前缀帧暂留不发；
-  命中签名后继续暂留直到看到 `blocked later.` 或 `[DONE]`/EOF，然后丢弃暂留帧并输出一条 SSE error 帧（`error.code = api_key_required`、
-  `error.status = 403`、`hint`、脱敏后的 `upstream_message`）再补 `data: [DONE]` 并取消上游；若候选只是普通回答（签名不命中）则把暂留帧原样回放。
+- 流式 2xx：`src/echo-model.mjs` 的 line guard 在跨 chunk/多帧中识别：以 `Note from` 开头的候选前缀帧暂留不发；
+  返回响应头前先预读开头帧，签名短语命中时立即停读并取消上游、丢弃暂留帧，直接返回 `403` JSON（同一个 `api_key_required` 错误体），
+  不再先发 HTTP 200 再在 SSE 里报错（magpie 对 200 不换人，对 403 会换下一个成员）；判定为普通回答（签名不命中，或先出现 `[DONE]`/结束）后，
+  把已读帧按原字节回放并继续流式透传；若普通回答已经流出后正文才出现提示，仍停读取消上游、丢弃候选帧并输出一条 SSE error 帧
+  （`error.code = api_key_required`、`error.status = 403`、`hint`、脱敏后的 `upstream_message`）再补 `data: [DONE]`。
+- 2xx 命中提示后：relay 不再先清冷却，而是按 `api_key_required` 给该 token 记 1 分钟冷却；未命中提示才清冷却。冷却期内后续请求直接本地 `429 account_cooldown`，不发给旧接口。
 - 非 2xx：`classifyUpstream` 优先识别为 `api_key_required`，保留原状态码/`code`/`message`（message 经脱敏），JSON 体加 `hint`/`error.hint` 与
-  `x-freepi-error-kind`，纯文本体返回脱敏后的原文；`api_key_required` 不触发账号冷却；401 命中提示时不写 `X-Magpie-Sign-In: expired`。
+  `x-freepi-error-kind`，纯文本体返回脱敏后的原文；非 2xx 的 `api_key_required` 不触发账号冷却；401 命中提示时不写 `X-Magpie-Sign-In: expired`。
 
 ## 额度卡片（宿主契约）
 

@@ -6,7 +6,7 @@
 ## 命令
 
 ```bash
-npm test          # 185 个离线测试（tests/unit + tests/contract）
+npm test          # 192 个离线测试（tests/unit + tests/contract）
 npm run check     # 形状 / 选项 / 文档事实 / 无本机路径检查
 npm run doctor    # 只读体检（登录态 / 版本 / 目录 / 广告状态，不发广告或对话）
 node scripts/probe-live.mjs               # 默认 dry-run：不联网，只打印端点/模型/模式
@@ -31,12 +31,12 @@ FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（�
    - 仅在 JSON 错误体上追加中文 `hint`（`error.hint` 同步）与 ASCII 头 `x-freepi-error-kind`；
    - `401` 仅在正文/业务码有登录失效证据时加 `X-Magpie-Sign-In: expired`，裸 401 不加头；
    - `402` 加 `X-Magpie-Sign-In: kept`，保留上游状态与正文；
-   - 上游正文出现 `Note from Freepi:` 旧接口限制提示时（见 `src/freepi-note.mjs`）：2xx 改为 `403 api_key_required`（流式为 SSE error 帧 `status:403` + `[DONE]`），非 2xx 保留原状态码并加 `api_key_required` hint/kind；上游原文保留但经 `redactText` 脱敏（含 `ref` 查询参数）；不触发冷却。
+   - 上游正文出现 `Note from Freepi:` 旧接口限制提示时（见 `src/freepi-note.mjs`）：2xx 改为 `403 api_key_required`（流式在返回响应头前预读开头帧，命中时直接回真正的 HTTP 403，不先发 200 再给 SSE error 帧），同时按 `api_key_required` 给该账号记 1 分钟冷却（后续直接 `429 account_cooldown` 快速失败），流式签名命中即停读取消上游；非 2xx 保留原状态码并加 `api_key_required` hint/kind，不触发冷却；上游原文保留但经 `redactText` 脱敏（含 `ref` 查询参数）。
 4. **成功的流式 Response 不整段缓冲**：`src/relay.mjs` 在所有 2xx 时交给 `src/echo-model.mjs` /
    `src/sse.mjs` 做逐行 SSE 安全网（`model` 无条件改写为请求的公开模型 id、`reasoning_content` ↔ `reasoning`
    双写、缺 `[DONE]` 补齐、收到 `[DONE]` 停读并取消上游、首包/空闲超时；识别 `Note from Freepi:` 时暂留候选前缀帧、
-   命中后丢弃并输出 SSE error 帧）；非流式 2xx 解析 JSON 并改写 `model`，非 JSON 原样返回，命中提示改 403。
-   禁止把整段 SSE 读干再返回，也禁止把提示当 assistant 文本透传。
+   命中后丢弃并回 HTTP 403）；非流式 2xx 解析 JSON 并改写 `model`，非 JSON 原样返回，命中提示改 403。
+   流式只允许预读开头到「判定不是提示」为止（已读帧字节原样回放），禁止把整段 SSE 读干再返回，也禁止把提示当 assistant 文本透传。
 5. **没有 refresh 端点**：token 是 90 天 JWT。不要伪造续期；过期后 401 即可。
 6. **模型表来自官方 CLI 的 `/client-version`**：`src/catalog.mjs` 调
    `GET /client-version`，按 `free` / `usage_x` / `section` / `note` 生成条目，
@@ -125,7 +125,7 @@ FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（�
 
 ## 本机现状
 
-- 仓库版本：0.1.16 本地补丁（0.1.15 + Freepi Note 拦截 / API Key 新端点）；本机已装插件仍为 0.1.14 本地补丁（未同步，未验证已部署；上游 0.1.11 原树 `CLIENT_VERSION` 0.6.23，本地补丁 0.6.36，服务端最低 0.6.28）；包名 `magpie-freepi`；`CLIENT_VERSION` 在 `src/provider.mjs`，补丁台账见 `plugin-patches/magpie-freepi`。
+- 仓库版本：0.1.18 本地补丁（0.1.17 + 2xx 旧接口提示流式改回真正 403 让 magpie 换人）；本机已装插件同步为 0.1.18 本地补丁（上游 0.1.11 原树 `CLIENT_VERSION` 0.6.23，本地补丁 0.6.36，服务端最低 0.6.28）；包名 `magpie-freepi`；`CLIENT_VERSION` 在 `src/provider.mjs`，补丁台账见 `plugin-patches/magpie-freepi`。
 - 安装方式：`magpie plugin add github:magpie-provider-Zey/magpie-freepi`（本机目录 `C:\Users\85703\.config\magpie\plugins\node_modules\magpie-freepi`，改代码后 `magpie plugin off/on magpie-freepi`）。
 - provider id：`freepi`；模型前缀：`freepi/<model>`。
 - 已用本机 token 登录，卡片账号 `999AAAXXX`；旧 `freepi-proxy/accounts.json` 已删除。

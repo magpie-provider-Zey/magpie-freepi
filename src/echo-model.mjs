@@ -104,21 +104,20 @@ export function rewriteSseDataLine(line, requestedModel) {
 // - rewrites model echo / reasoning on data lines as before;
 // - detects the upstream "Note from Freepi: ..." notice across SSE frames, chunks or
 //   plain-text lines, withholds candidate prefix frames, and on match discards them and
-//   emits one SSE error frame (code api_key_required) instead of assistant text;
+//   reports the notice so the caller can answer HTTP 403 before any byte reaches magpie;
+// - sets `decided` once the opening content is definitely not the notice (or `[DONE]` /
+//   EOF arrives), so the caller can stop peeking and stream the rest untouched;
 // - on mismatch flushes the withheld frames byte-for-byte.
-function createLineGuard(requestedModel) {
+function createLineGuard(requestedModel, onNote, { sseFramed = false } = {}) {
   let pending = []
   let candidate = false
   let candidateText = ""
-  let noteActive = false
   let halted = false
+  let decided = false
+  let note = ""
 
   function rewriteLine(line, isData) {
     return isData ? rewriteSseDataLine(line, requestedModel) : line
-  }
-
-  function noteComplete(text) {
-    return /blocked later\.?/iu.test(text)
   }
 
   function haltWithNote() {
@@ -126,8 +125,16 @@ function createLineGuard(requestedModel) {
     pending = []
     candidate = false
     candidateText = ""
-    noteActive = false
     halted = true
+    decided = true
+    note = original
+    if (typeof onNote === "function") {
+      try {
+        onNote(original)
+      } catch {
+        // Cooldown bookkeeping must never break the intercepted response.
+      }
+    }
     return { raw: "", halt: noteErrorPayload(original) }
   }
 
@@ -136,7 +143,7 @@ function createLineGuard(requestedModel) {
     const isData = typeof line === "string" && /^data:/u.test(line)
     const doneLine = isDoneLine(line)
     if (doneLine) {
-      if (noteActive) return haltWithNote()
+      decided = true
       if (candidate) {
         const pre = pending.join("")
         pending = []
@@ -163,15 +170,18 @@ function createLineGuard(requestedModel) {
     } else {
       rawText = String(line ?? "")
     }
-    const accumulate = isData ? rawText : rawText ? `${rawText}\n` : ""
 
-    if (noteActive) {
-      if (accumulate) {
-        candidateText += accumulate
-        if (noteComplete(candidateText) || candidateText.length > 4000) return haltWithNote()
+    // SSE metadata lines (event/id/retry/comment) are not answer content; keep waiting
+    // for the first real content frame before deciding the opening is not the notice.
+    if (!isData && sseFramed && (rawText.startsWith(":") || /^(?:event|id|retry)\s*:/iu.test(rawText))) {
+      if (candidate) {
+        pending.push(line + ending)
+        return { raw: "" }
       }
-      return { raw: "" }
+      return line
     }
+
+    const accumulate = isData ? rawText : rawText ? `${rawText}\n` : ""
 
     if (!accumulate) {
       const out = rewriteLine(line, isData)
@@ -189,15 +199,14 @@ function createLineGuard(requestedModel) {
     if (state === "note") {
       pending = []
       candidate = false
-      if (noteComplete(candidateText) || candidateText.length > 4000) return haltWithNote()
-      noteActive = true
-      return { raw: "" }
+      return haltWithNote()
     }
     if (state === "candidate") {
       candidate = true
       pending.push(out + ending)
       return { raw: "" }
     }
+    decided = true
     if (candidate) {
       candidate = false
       candidateText = ""
@@ -210,8 +219,8 @@ function createLineGuard(requestedModel) {
   }
 
   transform.flush = () => {
+    decided = true
     if (halted) return { raw: "" }
-    if (noteActive) return haltWithNote()
     const pre = pending.join("")
     pending = []
     candidate = false
@@ -219,13 +228,68 @@ function createLineGuard(requestedModel) {
     return { raw: pre }
   }
 
+  transform.decided = () => decided
+  transform.note = () => note
+
   return transform
+}
+
+async function peekOpening(stream, guard) {
+  const reader = stream.getReader()
+  const chunks = []
+  let done = false
+  while (!guard.decided()) {
+    let result
+    try {
+      result = await reader.read()
+    } catch {
+      done = true
+      break
+    }
+    if (result.done) {
+      done = true
+      break
+    }
+    chunks.push(result.value)
+    if (guard.note()) break
+  }
+  return { reader, chunks, done }
+}
+
+function replayStream({ reader, chunks, done }) {
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk)
+      if (done) {
+        try {
+          controller.close()
+        } catch {
+        }
+      }
+    },
+    async pull(controller) {
+      try {
+        const { value, done: end } = await reader.read()
+        if (end) {
+          controller.close()
+          return
+        }
+        controller.enqueue(value)
+      } catch (error) {
+        controller.error(error)
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason).catch(() => {})
+    },
+  })
 }
 
 /** Rewrite a successful (2xx) chat response to echo the requested public model id. */
 export async function rewriteServedModelResponse(res, requestedModel, wantsStream, {
   idleTimeoutMs = 0,
   firstChunkTimeoutMs = 0,
+  onNote,
 } = {}) {
   if (!res?.body) return res
   const contentType = res.headers.get("content-type") ?? ""
@@ -240,12 +304,18 @@ export async function rewriteServedModelResponse(res, requestedModel, wantsStrea
     if (!/event-stream/i.test(headers.get("content-type") ?? "")) {
       headers.set("content-type", "text/event-stream; charset=utf-8")
     }
-    const guard = createLineGuard(requestedModel)
+    const sseFramed = /event-stream/i.test(contentType)
+    const guard = createLineGuard(requestedModel, onNote, { sseFramed })
     const stream = transformSseStream(res.body, guard, {
       idleTimeoutMs,
       firstChunkTimeoutMs,
     })
-    return new Response(stream, { status: res.status, statusText: res.statusText, headers })
+    const peek = await peekOpening(stream, guard)
+    if (guard.note()) {
+      await peek.reader.cancel().catch(() => {})
+      return noteErrorResponse(guard.note())
+    }
+    return new Response(replayStream(peek), { status: res.status, statusText: res.statusText, headers })
   }
 
   let text
@@ -255,7 +325,16 @@ export async function rewriteServedModelResponse(res, requestedModel, wantsStrea
     return res
   }
   const note = extractFreepiNoteFromResponseText(text)
-  if (note) return noteErrorResponse(note)
+  if (note) {
+    if (typeof onNote === "function") {
+      try {
+        onNote(note)
+      } catch {
+        // Cooldown bookkeeping must never break the intercepted response.
+      }
+    }
+    return noteErrorResponse(note)
+  }
   if (!publicTargetOf(requestedModel)) return res
   const next = rewriteServedModelJsonText(text, requestedModel)
   if (next === text) return res

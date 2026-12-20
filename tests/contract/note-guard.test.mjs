@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 
 import { createRelay } from "../../src/relay.mjs"
+import { createCooldownGate, DEFAULT_COOLDOWN_API_KEY_MS } from "../../src/cooldown.mjs"
 import { json, sseResponse, streamOf } from "../fixtures/helpers.mjs"
 
 const CHAT_URL = "https://api.freepi.ai/v1/chat/completions"
@@ -74,6 +75,59 @@ test("non-stream JSON content with the notice becomes 403 api_key_required, not 
   assert.equal(client.chatCalls.length, 1)
 })
 
+test("2xx non-stream notice cools the account; next request fails fast without hitting upstream", async () => {
+  let clock = 1_000_000
+  const gate = createCooldownGate({ now: () => clock })
+  const client = clientFrom([
+    json({
+      model: "deepseek-v4.1-flash",
+      choices: [{ index: 0, message: { role: "assistant", content: NOTE }, finish_reason: "stop" }],
+    }),
+    json({ model: "deepseek-v4.1-flash", choices: [{ message: { content: "pong" } }] }),
+  ])
+  const relay = relayFor(client, { now: () => clock, cooldownGate: gate })
+  const first = await relay(CHAT_URL, chatInit())
+  assert.equal(first.status, 403)
+  assert.equal(gate.remaining("tok"), DEFAULT_COOLDOWN_API_KEY_MS)
+
+  const second = await relay(CHAT_URL, chatInit())
+  assert.equal(second.status, 429)
+  assert.equal((await second.json()).error.code, "account_cooldown")
+  assert.equal(second.headers.get("retry-after"), String(DEFAULT_COOLDOWN_API_KEY_MS / 1000))
+  assert.equal(client.chatCalls.length, 1, "cooled request must not go upstream")
+
+  clock += DEFAULT_COOLDOWN_API_KEY_MS
+  const third = await relay(CHAT_URL, chatInit())
+  assert.equal(third.status, 200)
+  assert.equal(client.chatCalls.length, 2)
+})
+
+test("2xx SSE notice becomes HTTP 403 before any stream byte and cools the account", async () => {
+  let clock = 2_000_000
+  const gate = createCooldownGate({ now: () => clock })
+  const frame = `data: ${JSON.stringify({ model: "deepseek-v4.1-flash", choices: [{ delta: { content: NOTE } }] })}\n\n`
+  const client = clientFrom([
+    sseResponse([frame]),
+    json({ model: "deepseek-v4.1-flash", choices: [{ message: { content: "pong" } }] }),
+  ])
+  const relay = relayFor(client, { now: () => clock, cooldownGate: gate })
+  const first = await relay(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }))
+  assert.equal(first.status, 403)
+  assert.equal(first.headers.get("x-freepi-error-kind"), "api_key_required")
+  assertNoteErrorPayload(await first.json())
+  assert.equal(gate.remaining("tok"), DEFAULT_COOLDOWN_API_KEY_MS)
+
+  const second = await relay(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }))
+  assert.equal(second.status, 429)
+  assert.equal((await second.json()).error.code, "account_cooldown")
+  assert.equal(client.chatCalls.length, 1, "cooled request must not go upstream")
+
+  clock += DEFAULT_COOLDOWN_API_KEY_MS
+  const third = await relay(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }))
+  assert.equal(third.status, 200)
+  assert.equal(client.chatCalls.length, 2)
+})
+
 test("non-stream text/plain response with the notice becomes 403 api_key_required", async () => {
   const client = clientFrom([new Response(NOTE, { status: 200, headers: { "content-type": "text/plain" } })])
   const response = await relayFor(client)(CHAT_URL, chatInit())
@@ -89,23 +143,16 @@ test("non-stream JSON with the notice still intercepted when requested model is 
   assertNoteErrorPayload(await response.json())
 })
 
-test("SSE single data frame carrying the notice becomes an SSE error frame + DONE, with no assistant delta", async () => {
+test("SSE single data frame carrying the notice becomes HTTP 403 with no assistant delta", async () => {
   const frame = `data: ${JSON.stringify({ model: "deepseek-v4.1-flash", choices: [{ delta: { content: NOTE } }] })}\n\n`
   const client = clientFrom([sseResponse([frame])])
   const response = await relayFor(client)(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }))
-  assert.equal(response.status, 200)
-  const text = await response.text()
-  assert.equal(text.includes('"delta"'), false, "withheld/notice frame must not leak as assistant content")
-  assert.equal(text.includes(REF), false, "referral code must be redacted")
-  assert.ok(text.endsWith("data: [DONE]\n\n"))
-  const dataLines = text.split("\n").filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"))
-  assert.equal(dataLines.length, 1)
-  const payload = JSON.parse(dataLines[0].slice(6))
-  assert.equal(payload.error.code, "api_key_required")
-  assert.equal(payload.error.status, 403)
-  assert.match(payload.error.hint, /https:\/\/inference\.freepi\.ai\/v1/u)
-  assert.match(payload.upstream_message, /Note from Freepi/u)
-  assert.equal(payload.upstream_message.includes(REF), false)
+  assert.equal(response.status, 403)
+  assert.equal(response.headers.get("x-freepi-error-kind"), "api_key_required")
+  const body = await response.json()
+  assertNoteErrorPayload(body)
+  assert.equal("choices" in body, false, "withheld/notice frame must not leak as assistant content")
+  assert.equal(JSON.stringify(body).includes(REF), false, "referral code must be redacted")
 })
 
 test("SSE notice split across multiple frames and chunks is detected without leaking partial prefix", async () => {
@@ -123,35 +170,46 @@ test("SSE notice split across multiple frames and chunks is detected without lea
   ]
   const client = clientFrom([sseResponse(chunks)])
   const response = await relayFor(client)(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }))
-  const text = await response.text()
-  assert.equal(text.includes(REF), false)
-  assert.ok(text.endsWith("data: [DONE]\n\n"))
-  const dataLines = text.split("\n").filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"))
-  assert.equal(dataLines.length, 2, "role frame may pass, but notice frames must be withheld")
-  const payloads = dataLines.map((line) => JSON.parse(line.slice(6)))
-  for (const payload of payloads) {
-    for (const choice of payload.choices ?? []) {
-      assert.equal(String(choice.delta?.content ?? "").includes("Note from"), false, "notice content must not appear as an assistant delta")
-    }
-  }
-  const errorPayload = payloads.find((payload) => payload.error)
-  assert.ok(errorPayload)
-  assert.equal(errorPayload.error.code, "api_key_required")
-  assert.match(errorPayload.upstream_message, /deepseek-v4\.1-flash/u)
+  assert.equal(response.status, 403)
+  const body = await response.json()
+  assert.equal(body.error.code, "api_key_required")
+  assert.equal(body.error.status, 403)
+  assert.match(body.hint, /inference\.freepi\.ai\/v1/u)
+  assert.match(body.upstream_message, /this endpoint is for Freepi/iu)
+  assert.equal(body.upstream_message.includes(REF), false)
+  assert.equal(JSON.stringify(body).includes('"delta"'), false, "role frame must be withheld with the notice")
 })
 
-test("streamed text/plain notice with cross-chunk lines becomes an SSE error frame", async () => {
+test("SSE notice stops as soon as the signature matches even if upstream never sends the rest", async () => {
+  const frame = `data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"content":"Note from Freepi: this endpoint is for Freepi's own apps."}}]}\n\n`
+  const hanging = new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(frame))
+    },
+  }), { status: 200, headers: { "content-type": "text/event-stream" } })
+  const response = await Promise.race([
+    relayFor(clientFrom([hanging]))(
+      CHAT_URL,
+      chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }),
+    ),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("note guard waited for the rest of the notice")), 1000)),
+  ])
+  assert.equal(response.status, 403)
+  const body = await response.json()
+  assert.equal(body.error.code, "api_key_required")
+  assert.match(body.upstream_message, /this endpoint is for Freepi/iu)
+})
+
+test("streamed text/plain notice with cross-chunk lines becomes HTTP 403", async () => {
   const chunks = ["Note from Freepi: this endpoint is for Freepi's own apps.\n", `create a free API key at https://freepi.ai/dashboard/api?ref=${REF}, then set the base URL to https://inference.freepi.ai/v1 and the model to deepseek-v4.1-flash.\n`]
   const upstream = new Response(streamOf(chunks), { status: 200, headers: { "content-type": "text/plain" } })
   const client = clientFrom([upstream])
   const response = await relayFor(client)(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }))
-  const text = await response.text()
-  assert.equal(text.includes(REF), false)
-  const dataLines = text.split("\n").filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"))
-  assert.equal(dataLines.length, 1)
-  const payload = JSON.parse(dataLines[0].slice(6))
-  assert.equal(payload.error.code, "api_key_required")
-  assert.match(payload.upstream_message, /Note from Freepi/u)
+  assert.equal(response.status, 403)
+  const body = await response.json()
+  assert.equal(body.error.code, "api_key_required")
+  assert.match(body.upstream_message, /Note from Freepi/u)
+  assert.equal(JSON.stringify(body).includes(REF), false)
 })
 
 test("non-2xx notice preserves status and adds api_key_required hint + redaction", async () => {
@@ -209,6 +267,51 @@ test("notice detection does not break normal answers that merely start with N/No
   const quotedText = await quoted.text()
   assert.equal(quotedText.includes('"code":"api_key_required"'), false, "partial marker is not the full notice")
   assert.match(quotedText, /Note from Freepi: hello/u)
+})
+
+test("normal SSE with a role-only frame before content still returns 200 and keeps every frame", async () => {
+  const roleFrame = `data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"role":"assistant"}}]}\n\n`
+  const contentFrame = `data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"content":"pong"}}]}\n\n`
+  const response = await relayFor(clientFrom([sseResponse([roleFrame, contentFrame, "data: [DONE]\n\n"])]))(
+    CHAT_URL,
+    chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }),
+  )
+  assert.equal(response.status, 200)
+  const text = await response.text()
+  assert.match(text, /"role":"assistant"/u)
+  assert.match(text, /"content":"pong"/u)
+  assert.ok(text.endsWith("data: [DONE]\n\n"))
+  assert.equal(text.includes("api_key_required"), false)
+})
+
+test("SSE event metadata lines are not mistaken for normal content when the notice follows", async () => {
+  const frames = [
+    "event: message\n",
+    `data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"content":"${NOTE}"}}]}\n\n`,
+  ]
+  const response = await relayFor(clientFrom([sseResponse(frames)]))(
+    CHAT_URL,
+    chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }),
+  )
+  assert.equal(response.status, 403)
+  assertNoteErrorPayload(await response.json())
+})
+
+test("SSE notice after the opening answer was already streamed still becomes an SSE error frame", async () => {
+  const frames = [
+    `data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"content":"hello"}}]}\n\n`,
+    `data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"content":"${NOTE}"}}]}\n\n`,
+    "data: [DONE]\n\n",
+  ]
+  const response = await relayFor(clientFrom([sseResponse(frames)]))(
+    CHAT_URL,
+    chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }),
+  )
+  assert.equal(response.status, 200)
+  const text = await response.text()
+  assert.match(text, /"content":"hello"/u)
+  assert.match(text, /"code":"api_key_required"/u)
+  assert.equal(text.includes(REF), false)
 })
 
 test("non-stream normal JSON answer still works and notice guard keeps model echo rewrite", async () => {

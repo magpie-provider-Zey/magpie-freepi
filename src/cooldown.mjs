@@ -4,6 +4,7 @@
 export const DEFAULT_COOLDOWN_402_MS = 5 * 60_000
 export const DEFAULT_COOLDOWN_403_MS = 60_000
 export const DEFAULT_COOLDOWN_429_MS = 60_000
+export const DEFAULT_COOLDOWN_API_KEY_MS = 60_000
 export const MAX_COOLDOWN_MS = 30 * 60_000
 export const MIN_COOLDOWN_MS = 1_000
 
@@ -28,6 +29,7 @@ export function createCooldownGate({
   cooldown402Ms = DEFAULT_COOLDOWN_402_MS,
   cooldown403Ms = DEFAULT_COOLDOWN_403_MS,
   cooldown429Ms = DEFAULT_COOLDOWN_429_MS,
+  cooldownApiKeyMs = DEFAULT_COOLDOWN_API_KEY_MS,
   maxCooldownMs = MAX_COOLDOWN_MS,
 } = {}) {
   const untilByKey = new Map()
@@ -56,6 +58,7 @@ export function createCooldownGate({
     const reason = String(code ?? "").trim()
     if (status === 402) return apply(key, cooldown402Ms)
     if (status === 403) {
+      if (reason.toLowerCase() === "api_key_required") return apply(key, cooldownApiKeyMs)
       if (NO_ACCOUNT_COOLDOWN_403.test(reason)) return 0
       return apply(key, cooldown403Ms)
     }

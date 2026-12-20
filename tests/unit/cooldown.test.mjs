@@ -5,6 +5,7 @@ import {
   DEFAULT_COOLDOWN_402_MS,
   DEFAULT_COOLDOWN_403_MS,
   DEFAULT_COOLDOWN_429_MS,
+  DEFAULT_COOLDOWN_API_KEY_MS,
   MAX_COOLDOWN_MS,
   createCooldownGate,
   retryAfterMsOf,
@@ -49,6 +50,16 @@ test("403 cools generic risk blocks but not model/ads/consent codes", () => {
   }
   clock += DEFAULT_COOLDOWN_403_MS
   assert.equal(gate.remaining("a"), 0)
+})
+
+test("403 api_key_required cools for the dedicated longer window", () => {
+  let clock = 10_000
+  const gate = createCooldownGate({ now: () => clock, cooldownApiKeyMs: 123_456 })
+  assert.equal(gate.noteFailure("k", 403, headersOf({}), { code: "api_key_required" }), 123_456)
+  assert.equal(gate.remaining("k"), 123_456)
+  assert.equal(DEFAULT_COOLDOWN_API_KEY_MS, 60_000)
+  clock += 123_456
+  assert.equal(gate.remaining("k"), 0)
 })
 
 test("429 uses Retry-After with min/max clamp, default when missing", () => {

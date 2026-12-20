@@ -29,8 +29,10 @@
   仓库改为 `magpie-freepi` 私有包名并移除会发布到公共 npm 的 publish workflow。
 - 0.1.16 新增官方 Inference API / API Key 登录（base `https://inference.freepi.ai/v1`，`Authorization: Bearer`，模型
   `deepseek-v4.1-flash`，Key 创建页 `https://freepi.ai/dashboard/api`；来源 https://freepi.ai/docs/api 与公开 `/v1/models`），
-  保留旧版 GitHub 登录；新增 `Note from Freepi:` 提示识别与拦截（2xx 改 `403 api_key_required`，流式改 SSE error 帧 + `[DONE]`，
+  保留旧版 GitHub 登录；新增 `Note from Freepi:` 提示识别与拦截（2xx 改 `403 api_key_required`，流式开头命中直接 403、已流出后改 SSE error 帧 + `[DONE]`，
   原文脱敏含 `ref`），`probe-live.mjs` 默认 dry-run。API Key 路径未用真实 Key 发过请求，未部署到本机安装目录。
+- 0.1.17 旧接口 200 提示拦截后给该账号记 1 分钟本地冷却，冷却期内直接返回 `429 account_cooldown`，避免反复等旧接口几十秒才失败；流式签名命中即停读。
+- 0.1.18 流式 2xx 在返回响应头前预读开头帧：命中 `Note from Freepi:` 提示时返回真正的 HTTP 403（不再先发 200 再在 SSE 里报错，magpie 能按失败换组内下一个成员），普通回答原样回放已读帧后继续流式。
 
 ## 声明
 

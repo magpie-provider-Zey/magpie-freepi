@@ -125,10 +125,12 @@ test("API key streaming chat uses official base and intercepts the Freepi notice
     method: "POST",
     body: JSON.stringify({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }),
   })
-  const text = await response.text()
-  assert.equal(text.includes('"delta"'), false)
-  assert.match(text, /"code":"api_key_required"/u)
-  assert.ok(text.endsWith("data: [DONE]\n\n"))
+  assert.equal(response.status, 403)
+  assert.equal(response.headers.get("x-freepi-error-kind"), "api_key_required")
+  const body = await response.json()
+  assert.equal(body.error.code, "api_key_required")
+  assert.equal(body.error.status, 403)
+  assert.equal(JSON.stringify(body).includes('"delta"'), false)
 })
 
 test("provider.models for API key reads GET /v1/models on inference.freepi.ai and returns the official model", async () => {

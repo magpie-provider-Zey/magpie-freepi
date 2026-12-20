@@ -14,6 +14,7 @@ import {
 } from "./provider.mjs"
 import {
   CODES,
+  NOTE_ERROR_STATUS,
   asApiError,
   classifyUpstream,
   codeOfBody,
@@ -77,7 +78,7 @@ function cooldownResponse(remainingMs) {
   return errorResponse(
     429,
     CODES.accountCooldown,
-    `free-pi 账号冷却中：请等待 ${seconds} 秒后再试（上游 402/403/429 后的本地短冷却，期间不发请求）。`,
+    `free-pi 账号冷却中：请等待 ${seconds} 秒后再试（上游限制后的本地冷却，期间不发请求）。`,
     { "retry-after": String(seconds) },
   )
 }
@@ -232,12 +233,22 @@ export function createRelay({
         return errorResponse(503, CODES.upstreamUnavailable, `连接 free-pi 失败：${err.message}`)
       }
       if (res.status >= 200 && res.status < 300) {
-        cooldown.noteSuccess(token)
+        let noteHit = false
+        let response
         try {
-          return await rewriteServedModelResponse(res, model, stream, { idleTimeoutMs, firstChunkTimeoutMs })
+          response = await rewriteServedModelResponse(res, model, stream, {
+            idleTimeoutMs,
+            firstChunkTimeoutMs,
+            onNote: () => {
+              noteHit = true
+              cooldown.noteFailure(token, NOTE_ERROR_STATUS, null, { code: CODES.apiKeyRequired })
+            },
+          })
         } catch (error) {
           return errorResponse(502, CODES.upstreamError, `处理 free-pi 响应失败：${error?.message ?? error}`)
         }
+        if (!noteHit) cooldown.noteSuccess(token)
+        return response
       }
       return await passThrough(res, { cooldownGate: cooldown, token })
     }
