@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.18 本地打磨 r12 — 2026-12-21（未发布）
+
+修复旧接口流式 `: keepalive` 等 SSE 元数据行让预读提前判定为普通回答的问题：
+
+- 根因：旧端点流式响应可能以 `: keepalive` 注释/`event:` 等元数据行开头，且 `content-type` 为 `text/plain`；r11 的 guard 只在 `text/event-stream` 下忽略这些行，于是把 `: keepalive` 当成正文，预读提前结束；随后到达的 `Note from Freepi:` 提示只能以 SSE error 帧返回（HTTP 200），宿主不换组内成员，桌面显示「API 出现错误」。2026-12-21 03:16 routing 日志再次出现 freepi `status:200` + 该提示，下一请求进入 60 秒冷却。
+- `src/echo-model.mjs`：guard 无条件把 `:` 注释、`event:`/`id:`/`retry:` 元数据行（含 BOM 与前导空白）当元数据，不因它们提前判定开头不是提示。
+- 测试：`tests/contract/note-guard.test.mjs` 新增 `text/plain` + `: keepalive` 注释后命中提示返回 403、`text/plain` + `event:` 后命中提示返回 403、`text/plain` + keepalive 正常回答返回 200 保留全部帧；`node --test` 195/195。
+- 文档：README / docs/protocol / CHANGELOG 同步；未改 `CLIENT_VERSION`。
+- 未验证：真实上游每日 $5 额度已到上限（03:18 探针返回 `429 daily_cap`），修复后未再发真实流式请求复测；离线 mock 复现了 `text/plain` + `: keepalive` + 提示路径。
+
 ## 0.1.18 本地打磨 r11 — 2026-12-21（未发布）
 
 处理流式 2xx 命中旧接口 `Note from Freepi:` 提示时仍让 Claude Desktop 显示「API 出现错误」的问题：

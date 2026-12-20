@@ -167,7 +167,7 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
   `error.hint` + 顶层 `hint`（中文，指向 https://freepi.ai/dashboard/api、新 base URL `https://inference.freepi.ai/v1`、模型 `deepseek-v4.1-flash`）、
   `upstream_message` 保留上游原文但经 `redactText` 脱敏（`ref`/`referral` 查询参数打码、Bearer/JWT 打码），响应头 `x-freepi-error-kind: api_key_required`；不返回 `choices`。
 - 流式 2xx：`src/echo-model.mjs` 的 line guard 在跨 chunk/多帧中识别：以 `Note from` 开头的候选前缀帧暂留不发；
-  返回响应头前先预读开头帧，签名短语命中时立即停读并取消上游、丢弃暂留帧，直接返回 `403` JSON（同一个 `api_key_required` 错误体），
+  返回响应头前先预读开头帧，`:` 注释与 `event:` / `id:` / `retry:` 元数据行无论 `content-type` 是否为 `text/event-stream` 都不算正文（旧端点会用 `text/plain` 发 `: keepalive`）；签名短语命中时立即停读并取消上游、丢弃暂留帧，直接返回 `403` JSON（同一个 `api_key_required` 错误体），
   不再先发 HTTP 200 再在 SSE 里报错（magpie 对 200 不换人，对 403 会换下一个成员）；判定为普通回答（签名不命中，或先出现 `[DONE]`/结束）后，
   把已读帧按原字节回放并继续流式透传；若普通回答已经流出后正文才出现提示，仍停读取消上游、丢弃候选帧并输出一条 SSE error 帧
   （`error.code = api_key_required`、`error.status = 403`、`hint`、脱敏后的 `upstream_message`）再补 `data: [DONE]`。

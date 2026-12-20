@@ -108,7 +108,7 @@ export function rewriteSseDataLine(line, requestedModel) {
 // - sets `decided` once the opening content is definitely not the notice (or `[DONE]` /
 //   EOF arrives), so the caller can stop peeking and stream the rest untouched;
 // - on mismatch flushes the withheld frames byte-for-byte.
-function createLineGuard(requestedModel, onNote, { sseFramed = false } = {}) {
+function createLineGuard(requestedModel, onNote) {
   let pending = []
   let candidate = false
   let candidateText = ""
@@ -171,9 +171,13 @@ function createLineGuard(requestedModel, onNote, { sseFramed = false } = {}) {
       rawText = String(line ?? "")
     }
 
-    // SSE metadata lines (event/id/retry/comment) are not answer content; keep waiting
-    // for the first real content frame before deciding the opening is not the notice.
-    if (!isData && sseFramed && (rawText.startsWith(":") || /^(?:event|id|retry)\s*:/iu.test(rawText))) {
+    // SSE metadata lines (comments, event/id/retry) are not answer content and
+    // were seen before the first data frame even when the legacy endpoint sent
+    // the stream as text/plain (`: keepalive`). Ignore them regardless of the
+    // content type; keep waiting for the first real content frame before
+    // deciding the opening is not the notice.
+    const meta = rawText.replace(/^\uFEFF/u, "").trimStart()
+    if (!isData && (meta.startsWith(":") || /^(?:event|id|retry)\s*:/iu.test(meta))) {
       if (candidate) {
         pending.push(line + ending)
         return { raw: "" }
@@ -304,8 +308,7 @@ export async function rewriteServedModelResponse(res, requestedModel, wantsStrea
     if (!/event-stream/i.test(headers.get("content-type") ?? "")) {
       headers.set("content-type", "text/event-stream; charset=utf-8")
     }
-    const sseFramed = /event-stream/i.test(contentType)
-    const guard = createLineGuard(requestedModel, onNote, { sseFramed })
+    const guard = createLineGuard(requestedModel, onNote)
     const stream = transformSseStream(res.body, guard, {
       idleTimeoutMs,
       firstChunkTimeoutMs,

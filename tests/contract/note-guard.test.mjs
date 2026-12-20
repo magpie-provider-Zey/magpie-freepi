@@ -297,6 +297,54 @@ test("SSE event metadata lines are not mistaken for normal content when the noti
   assertNoteErrorPayload(await response.json())
 })
 
+test("text/plain SSE keepalive comments before the notice still become HTTP 403", async () => {
+  const frames = [
+    ": keepalive\n\n",
+    ": keepalive\n\n",
+    `data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"role":"assistant","content":""}}]}\n\n`,
+    `data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"content":"${NOTE}"}}]}\n\n`,
+  ]
+  const client = clientFrom([sseResponse(frames, { "content-type": "text/plain; charset=utf-8" })])
+  const response = await relayFor(client)(
+    CHAT_URL,
+    chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }),
+  )
+  assert.equal(response.status, 403)
+  assertNoteErrorPayload(await response.json())
+})
+
+test("text/plain SSE event metadata before the notice still becomes HTTP 403", async () => {
+  const frames = [
+    "event: message\n",
+    `data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"content":"${NOTE}"}}]}\n\n`,
+  ]
+  const client = clientFrom([sseResponse(frames, { "content-type": "text/plain; charset=utf-8" })])
+  const response = await relayFor(client)(
+    CHAT_URL,
+    chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }),
+  )
+  assert.equal(response.status, 403)
+  assertNoteErrorPayload(await response.json())
+})
+
+test("text/plain SSE keepalive before a normal answer returns 200 and keeps every frame", async () => {
+  const frames = [
+    ": keepalive\n\n",
+    `data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"content":"pong"}}]}\n\n`,
+    "data: [DONE]\n\n",
+  ]
+  const client = clientFrom([sseResponse(frames, { "content-type": "text/plain; charset=utf-8" })])
+  const response = await relayFor(client)(
+    CHAT_URL,
+    chatInit({ model: "deepseek-v4.1-flash-1214", messages: [], stream: true }),
+  )
+  assert.equal(response.status, 200)
+  const text = await response.text()
+  assert.match(text, /: keepalive/u)
+  assert.match(text, /"content":"pong"/u)
+  assert.ok(text.endsWith("data: [DONE]\n\n"))
+})
+
 test("SSE notice after the opening answer was already streamed still becomes an SSE error frame", async () => {
   const frames = [
     `data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"content":"hello"}}]}\n\n`,
