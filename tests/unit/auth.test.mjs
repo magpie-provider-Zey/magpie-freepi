@@ -161,6 +161,33 @@ test("设备码：access_denied 立刻失败，不再空转到过期", async () 
   )
 })
 
+function deviceFlowWith(responses, { interval = 5, expires_in = 900 } = {}) {
+  let index = 0
+  const client = {
+    async deviceStart() {
+      return { status: 200, data: { session_id: "sess-1", user_code: "C", interval, expires_in } }
+    },
+    async deviceToken() {
+      assert.ok(index < responses.length, "deviceToken 调用次数超过预期")
+      const next = responses[index]
+      index += 1
+      return typeof next === "function" ? next() : next
+    },
+  }
+  return startDeviceFlow({ client })
+}
+
+function fakeClock(step) {
+  let t = 0
+  return {
+    now: () => t,
+    sleepImpl: async (ms) => {
+      step(ms)
+      t += ms
+    },
+  }
+}
+
 test("设备码：发起失败给出上游原文", async () => {
   const client = {
     async deviceStart() {
@@ -171,4 +198,180 @@ test("设备码：发起失败给出上游原文", async () => {
     () => startDeviceFlow({ client }),
     (error) => error.message.includes("github unavailable"),
   )
+})
+
+test("设备码：HTTP 200 status pending 两次后拿到 token", async () => {
+  const flow = await deviceFlowWith([
+    { status: 200, data: { status: "pending" } },
+    { status: 200, data: { status: "PENDING" } },
+    { status: 200, data: { token: "tok-200" } },
+  ])
+  const waits = []
+  const token = await flow.waitForToken({ sleepImpl: async (ms) => { waits.push(ms) } })
+  assert.equal(token, "tok-200")
+  assert.deepEqual(waits, [5_000, 5_000, 5_000])
+})
+
+test("设备码：retry_after 拉长等待且粘性不回落", async () => {
+  const flow = await deviceFlowWith([
+    { status: 200, data: { status: "pending", retry_after: 10 } },
+    { status: 200, data: { status: "pending" } },
+    { status: 200, data: { token: "tok-slow" } },
+  ])
+  const waits = []
+  const token = await flow.waitForToken({ sleepImpl: async (ms) => { waits.push(ms) } })
+  assert.equal(token, "tok-slow")
+  assert.deepEqual(waits, [5_000, 10_000, 10_000])
+})
+
+test("设备码：retry_after 超过剩余期限时按期限截断，过期后不再多轮询一次", async () => {
+  const flow = await deviceFlowWith(
+    [
+      { status: 200, data: { status: "pending", retry_after: 600 } },
+      { status: 200, data: { token: "should-not-be-reached" } },
+    ],
+    { interval: 5, expires_in: 20 },
+  )
+  let t = 0
+  const waits = []
+  await assert.rejects(
+    () => flow.waitForToken({ now: () => t, sleepImpl: async (ms) => { waits.push(ms); t += ms } }),
+    (error) => error.code === "sign_in_required" && error.message.includes("设备码已过期"),
+  )
+  assert.deepEqual(waits, [5_000, 15_000], "第二次等待被截到剩余期限，不睡满 retry_after")
+  assert.equal(t, 20_000, "时钟停在 deadline，不越过 expires_in")
+})
+
+test("设备码：一直 pending 到过期报 sign_in_required 且提示设备码已过期", async () => {
+  const flow = await deviceFlowWith(
+    Array.from({ length: 10 }, () => ({ status: 200, data: { status: "pending" } })),
+    { interval: 5, expires_in: 10 },
+  )
+  const clock = fakeClock(() => {})
+  await assert.rejects(
+    () => flow.waitForToken({ now: clock.now, sleepImpl: clock.sleepImpl }),
+    (error) => error.code === "sign_in_required"
+      && error.status === 401
+      && error.message.includes("设备码已过期"),
+  )
+})
+
+test("设备码：200 空对象两次后拿到 token；连续两次 data:null 报 upstream_error", async () => {
+  const okFlow = await deviceFlowWith([
+    { status: 200, data: {} },
+    { status: 200, data: {} },
+    { status: 200, data: { token: "tok-empty" } },
+  ])
+  assert.equal(await okFlow.waitForToken({ sleepImpl: async () => {} }), "tok-empty")
+
+  const badFlow = await deviceFlowWith([
+    { status: 200, data: null },
+    { status: 200, data: null },
+  ])
+  await assert.rejects(
+    () => badFlow.waitForToken({ sleepImpl: async () => {} }),
+    (error) => error.code === "upstream_error" && error.status === 502,
+  )
+})
+
+test("设备码：200 空正文之间夹一次可识别响应会清零异常计数", async () => {
+  const flow = await deviceFlowWith([
+    { status: 200, data: null },
+    { status: 200, data: { status: "pending" } },
+    { status: 200, data: null },
+    { status: 200, data: { token: "tok-reset" } },
+  ])
+  assert.equal(await flow.waitForToken({ sleepImpl: async () => {} }), "tok-reset")
+})
+
+test("设备码：200 的 code/error 为 authorization_pending 也继续", async () => {
+  const byCode = await deviceFlowWith([
+    { status: 200, data: { code: "authorization_pending" } },
+    { status: 200, data: { code: "authorization_pending" } },
+    { status: 200, data: { token: "tok-code" } },
+  ])
+  assert.equal(await byCode.waitForToken({ sleepImpl: async () => {} }), "tok-code")
+
+  const byError = await deviceFlowWith([
+    { status: 200, data: { error: "authorization_pending" } },
+    { status: 200, data: { token: "tok-error" } },
+  ])
+  assert.equal(await byError.waitForToken({ sleepImpl: async () => {} }), "tok-error")
+})
+
+test("设备码：502 的 expired_token / access_denied 立即失败", async () => {
+  for (const terminal of ["expired_token", "access_denied"]) {
+    const flow = await deviceFlowWith([
+      { status: 502, data: { code: "upstream_error", message: terminal } },
+    ])
+    await assert.rejects(
+      () => flow.waitForToken({ sleepImpl: async () => {} }),
+      (error) => error.code === "sign_in_required"
+        && error.status === 401
+        && error.message.includes(terminal),
+    )
+  }
+})
+
+test("设备码：403 consent_required 立即失败并带上游 message", async () => {
+  const flow = await deviceFlowWith([
+    { status: 403, data: { code: "consent_required", message: "consent version 4 not accepted" } },
+  ])
+  await assert.rejects(
+    () => flow.waitForToken({ sleepImpl: async () => {} }),
+    (error) => error.code === "sign_in_required"
+      && error.status === 401
+      && error.message.includes("consent_required")
+      && error.message.includes("consent version 4 not accepted"),
+  )
+})
+
+test("设备码：200 的 consent_required 立即失败", async () => {
+  const flow = await deviceFlowWith([
+    { status: 200, data: { status: "consent_required" } },
+  ])
+  await assert.rejects(
+    () => flow.waitForToken({ sleepImpl: async () => {} }),
+    (error) => error.code === "sign_in_required" && error.message.includes("需要同意"),
+  )
+})
+
+test("设备码：429 account_ceiling 立即失败并带上游 message", async () => {
+  const flow = await deviceFlowWith([
+    { status: 429, data: { code: "account_ceiling", message: "too many accounts today" } },
+  ])
+  await assert.rejects(
+    () => flow.waitForToken({ sleepImpl: async () => {} }),
+    (error) => error.code === "rate_limited"
+      && error.status === 429
+      && error.message.includes("too many accounts today"),
+  )
+})
+
+test("设备码：非 200 slow_down 仍加 5 秒", async () => {
+  const flow = await deviceFlowWith([
+    { status: 400, data: { code: "slow_down" } },
+    { status: 200, data: { token: "tok-slowdown" } },
+  ])
+  const waits = []
+  const token = await flow.waitForToken({ sleepImpl: async (ms) => { waits.push(ms) } })
+  assert.equal(token, "tok-slowdown")
+  assert.deepEqual(waits, [5_000, 10_000])
+})
+
+test("设备码：非 200 连续 6 次 5xx 报 503，中途 200 会清零", async () => {
+  const failing = await deviceFlowWith(Array.from({ length: 6 }, () => ({ status: 500, data: { message: "boom" } })))
+  await assert.rejects(
+    () => failing.waitForToken({ sleepImpl: async () => {} }),
+    (error) => error.code === "upstream_unavailable" && error.status === 503,
+  )
+
+  const responses = [
+    ...Array.from({ length: 5 }, () => ({ status: 500, data: {} })),
+    { status: 200, data: { status: "pending" } },
+    ...Array.from({ length: 5 }, () => ({ status: 502, data: {} })),
+    { status: 200, data: { token: "tok-after-5xx" } },
+  ]
+  const recovering = await deviceFlowWith(responses)
+  assert.equal(await recovering.waitForToken({ sleepImpl: async () => {} }), "tok-after-5xx")
 })

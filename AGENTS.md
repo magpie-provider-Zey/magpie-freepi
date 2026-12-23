@@ -117,6 +117,9 @@ FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（�
   成功发起后 `/ads/impression` 才带 `imp_fired: true`；其它来源省略该字段。
 - 首次登录：设备码建立 session 后先 `POST /auth/consent`（`consent_version: "4"`）
   再轮询 `/auth/token`；新账号没有 consent 会拿到 `consent_required`。
+  待授权是 HTTP 200 `{status:"pending"}`（可带 `retry_after` 秒）或 `authorization_pending`/`pending`/`slow_down`；
+  终态 `expired_token`/`access_denied`/`invalid_grant`（多为 502 `{code:"upstream_error",message:...}`）、
+  `consent_required`（403）、`account_ceiling`（429）立即失败；其它非 200 连续 6 次报 503，200 空正文连续 2 次报 502。
   条款文本写在 README「登录与条款」，插件 UI 不再弹同意问题。
 - 错误码词表里有 `context_ceiling`、`context_too_long`、`hourly_ceiling`、
   `rolling_cap`、`global_cap`、`queue_wait`、`daily_cap`、`concurrent`,
@@ -137,7 +140,7 @@ FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（�
 
 ```
 POST /auth/github/device   → { session_id, user_code, verification_uri_complete, interval, expires_in }
-POST /auth/token           → { token } / { code: "authorization_pending" }
+POST /auth/token           → { token } / { status: "pending", retry_after? }（200）；终态见上文登录说明
 GET  /me                   → { handle, tier, allowance_credits, remaining_credits_today, refill_at }
 GET  /ads/next?slot=...    → { ad_id, click_token, ... }
 POST /ads/impression       → { ok: true }

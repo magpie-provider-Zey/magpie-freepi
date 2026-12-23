@@ -68,6 +68,57 @@ function sleep(ms, signal) {
   })
 }
 
+const LOGIN_PENDING_CODES = new Set(["authorization_pending", "pending", "slow_down"])
+const LOGIN_TERMINAL_CODES = new Set(["expired_token", "access_denied", "invalid_grant"])
+const LOGIN_TERMINAL_PATTERN = /(?:^|[^a-z0-9_])(expired_token|access_denied|invalid_grant)(?:$|[^a-z0-9_])/u
+const LOGIN_MAX_EMPTY_RESPONSES = 2
+const LOGIN_MAX_POLL_FAILURES = 6
+
+function loginCodeOf(data) {
+  if (!data || typeof data !== "object") return ""
+  for (const value of [data.code, data.error]) {
+    if (typeof value === "string" && value.trim()) return value.trim().toLowerCase()
+    if (value && typeof value === "object") {
+      for (const nested of [value.code, value.error]) {
+        if (typeof nested === "string" && nested.trim()) return nested.trim().toLowerCase()
+      }
+    }
+  }
+  return ""
+}
+
+function loginMessageOf(data) {
+  if (!data || typeof data !== "object") return ""
+  const value = data.message
+    ?? data.error_description
+    ?? data.detail
+    ?? (data.error && typeof data.error === "object" ? data.error.message : "")
+  return typeof value === "string" ? value.trim() : ""
+}
+
+function loginTerminalToken(...values) {
+  for (const value of values) {
+    const text = String(value ?? "").trim().toLowerCase()
+    if (!text) continue
+    if (LOGIN_TERMINAL_CODES.has(text)) return text
+    const match = LOGIN_TERMINAL_PATTERN.exec(text)
+    if (match) return match[1]
+  }
+  return ""
+}
+
+function loginHasToken(value, token) {
+  const text = String(value ?? "").trim().toLowerCase()
+  if (!text) return false
+  if (text === token) return true
+  return new RegExp(`(?:^|[^a-z0-9_])${token}(?:$|[^a-z0-9_])`, "u").test(text)
+}
+
+function loginDetail(message) {
+  const text = redactText(String(message ?? "").trim())
+  return text ? `：${text.slice(0, 160)}` : ""
+}
+
 export async function startDeviceFlow({ client }) {
   const res = await client.deviceStart()
   if (res.status !== 200 || !res.data?.session_id) {
@@ -94,9 +145,19 @@ export async function startDeviceFlow({ client }) {
       const deadline = now() + expiresInMs
       let wait = intervalMs
       let networkErrors = 0
+      let emptyResponses = 0
+      let pollFailures = 0
 
       while (now() < deadline) {
-        await sleepImpl(wait, signal)
+        // Never sleep past the device-code deadline: a large retry_after must not outlive expires_in.
+        const remaining = deadline - now()
+        try {
+          await sleepImpl(Math.min(wait, remaining), signal)
+        } catch (error) {
+          if (error?.name === "AbortError") throw new ApiError("登录已取消", { status: 499, code: CODES.signInRequired })
+          throw error
+        }
+        if (now() >= deadline) break
         let r
         try {
           r = await client.deviceToken(sessionId, { signal })
@@ -113,24 +174,89 @@ export async function startDeviceFlow({ client }) {
         }
         networkErrors = 0
 
-        if (r.status === 200 && r.data?.token) return String(r.data.token)
         if (r.status === 200) {
-          throw new ApiError("设备码登录返回成功但没有 token，请重新发起登录", {
-            status: 502,
-            code: CODES.upstreamError,
-          })
+          pollFailures = 0
+          const data = r.data && typeof r.data === "object" && !Array.isArray(r.data) ? r.data : null
+          if (!data) {
+            emptyResponses += 1
+            if (emptyResponses >= LOGIN_MAX_EMPTY_RESPONSES) {
+              throw new ApiError("设备码登录轮询返回了无法识别的响应（HTTP 200 无 JSON 正文），请重新发起登录", {
+                status: 502,
+                code: CODES.upstreamError,
+              })
+            }
+            continue
+          }
+          emptyResponses = 0
+          if (data.token !== undefined && data.token !== null && String(data.token).trim() !== "") {
+            return String(data.token)
+          }
+
+          const status = String(data.status ?? "").trim().toLowerCase()
+          const code = loginCodeOf(data)
+          const message = loginMessageOf(data)
+          const retryAfter = Number(data.retry_after)
+          if (Number.isFinite(retryAfter) && retryAfter > 0) {
+            wait = Math.max(wait, Math.ceil(retryAfter * 1000))
+          }
+
+          if (
+            loginHasToken(status, "consent_required") ||
+            loginHasToken(code, "consent_required") ||
+            loginHasToken(message, "consent_required")
+          ) {
+            throw new ApiError("设备码登录需要同意 free-pi 条款（consent_required），请重新发起登录", {
+              status: 401,
+              code: CODES.signInRequired,
+            })
+          }
+          const terminal = loginTerminalToken(status, code, message)
+          if (terminal) {
+            throw new ApiError(`GitHub 授权未完成（${terminal}）`, { status: 401, code: CODES.signInRequired })
+          }
+          if (loginHasToken(status, "account_ceiling") || loginHasToken(code, "account_ceiling")) {
+            throw new ApiError(`free-pi 账号额度已达上限（account_ceiling）${loginDetail(message)}`, {
+              status: 429,
+              code: CODES.rateLimited,
+            })
+          }
+          if (status === "pending" || LOGIN_PENDING_CODES.has(code) || LOGIN_PENDING_CODES.has(status)) continue
+          // 可解析的 JSON 对象但暂时没有待授权字段（例如空对象）：继续轮询到设备码过期。
+          continue
         }
-        const code = String(r.data?.code ?? "").toLowerCase()
+
+        const code = loginCodeOf(r.data)
+        const message = loginMessageOf(r.data)
         if (code === "slow_down") {
           wait += 5_000
           continue
         }
         if (code === "authorization_pending" || code === "pending") continue
-        if (code === "expired_token" || code === "access_denied" || code === "invalid_grant") {
-          throw new ApiError(`GitHub 授权未完成（${code}）`, { status: 401, code: CODES.signInRequired })
+        const terminal = loginTerminalToken(code, message)
+        if (terminal) {
+          throw new ApiError(`GitHub 授权未完成（${terminal}）`, { status: 401, code: CODES.signInRequired })
+        }
+        if (code === "consent_required" || loginHasToken(message, "consent_required")) {
+          throw new ApiError(`设备码登录需要同意 free-pi 条款（consent_required）${loginDetail(message)}`, {
+            status: 401,
+            code: CODES.signInRequired,
+          })
+        }
+        if (code === "account_ceiling" || loginHasToken(message, "account_ceiling")) {
+          throw new ApiError(`free-pi 账号额度已达上限（account_ceiling）${loginDetail(message)}`, {
+            status: 429,
+            code: CODES.rateLimited,
+          })
         }
         if (r.status === 404) {
           throw new ApiError("设备码会话已失效，请重新发起登录", { status: 401, code: CODES.signInRequired })
+        }
+        pollFailures += 1
+        if (pollFailures >= LOGIN_MAX_POLL_FAILURES) {
+          throw new ApiError(`轮询登录状态失败：连续 ${pollFailures} 次 HTTP ${r.status}${loginDetail(message)}`, {
+            status: 503,
+            code: CODES.upstreamUnavailable,
+          })
         }
       }
       throw new ApiError("设备码已过期，请重新发起登录", { status: 401, code: CODES.signInRequired })

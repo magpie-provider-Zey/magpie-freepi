@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.18 本地打磨 r13 — 2026-12-23（未发布）
+
+修复 GitHub 设备码登录轮询在真实 `/auth/token` 待授权返回 HTTP 200 `{status:"pending"}` 时提前失败的问题（issue #1）：
+
+- 根因：`src/auth.mjs` 的 `waitForToken` 只认 `r.status === 200 && r.data?.token`，随后对 200 无 token 直接抛 502「设备码登录返回成功但没有 token」。真实上游待授权是 200 `{status:"pending"}`（`slow_down` 带 `retry_after`），终态 `expired_token`/`access_denied` 在 502 `{code:"upstream_error",message:...}`，`consent_required` 是 403，`account_ceiling` 是 429。
+- `src/auth.mjs`：200 分支改为：有非空 token 直接返回；`status === "pending"` 或 `code`/`error` 为 `authorization_pending`/`pending`/`slow_down` 继续；`retry_after`（秒）取 `max(当前等待, retry_after*1000)` 且不回落；`consent_required`、`expired_token`/`access_denied`/`invalid_grant`、`account_ceiling` 立即失败；可解析但无字段的 JSON 对象继续；正文不是 JSON 对象（如门户 HTML）连续 2 次报 502 `upstream_error`，收到可识别响应清零。非 200 分支同时读 `code`/`error` 与 `message`：终态立即报 401 `sign_in_required`，`consent_required`、`account_ceiling` 立即失败（后者带上游 message、429 `rate_limited`）；`slow_down` 仍 +5 秒；其余非 200 连续 6 次报 503 `upstream_unavailable`，任意 200 清零；404 与过期文案、signal 中止（499）不变。
+- 测试：`tests/unit/auth.test.mjs` 新增 12 个用例（200 pending 两次后拿 token、retry_after 粘性、一直 pending 到设备码过期、200 空对象后成功、连续两次 `data:null` 报 502、可识别响应清零异常计数、200 的 `code`/`error: authorization_pending`、502 `expired_token`/`access_denied`、403 `consent_required`、200 `consent_required`、429 `account_ceiling`、非 200 `slow_down` +5 秒、非 200 连续 6 次 5xx 报 503 与中途 200 清零）；保留既有 12 个用例。
+- 文档：`docs/protocol.md`、`AGENTS.md` 同步 `/auth/token` 形状、终态与轮询规则；未改 `CLIENT_VERSION`。
+- 未验证：未发真实上游设备码登录请求复测；按本机 free-pi-cli 0.6.36 源码与离线 mock 覆盖。
+
 ## 0.1.18 本地打磨 r12 — 2026-12-21（未发布）
 
 修复旧接口流式 `: keepalive` 等 SSE 元数据行让预读提前判定为普通回答的问题：

@@ -29,7 +29,9 @@
 
 ```
 POST /auth/github/device   → { session_id, user_code, verification_uri, ... }
-POST /auth/token           → { token } / { code: "authorization_pending" }
+POST /auth/token           → HTTP 200 { token } / { status: "pending"[, retry_after] } / { code|error: "authorization_pending"|"pending"|"slow_down" }
+                             终态：502 { code: "upstream_error", message: "expired_token"|"access_denied" }；
+                             403 consent_required；429 account_ceiling（message 为上游原文）
 GET  /me                   → 额度、tier、handle
 GET  /client-version       → 官方 CLI 的模型目录
 POST /auth/consent         → { session_id, consent_version }
@@ -51,12 +53,16 @@ POST /v1/chat/completions  → OpenAI 兼容对话（流式/非流式）
 - 旧版只有一种凭据：Bearer token（JWT，90 天）。没有 refresh_token、没有续期端点。
 - token 过期后 `/me` 或对话返回 401，magpie 会标记账号并提示重新登录。
 - 设备码流程：`POST /auth/github/device` 发起，callback 轮询 `/auth/token`。
-  上游的 pending 不是错误：`authorization_pending` / `slow_down` 继续等；
-  `expired_token` / `access_denied` / `invalid_grant` 立即失败。
+  上游的待授权可以是 HTTP 200：`{ status: "pending" }`（可带 `retry_after` 秒数，插件取 `max(当前间隔, retry_after*1000)` 且不回落），
+  也可以是 `authorization_pending` / `pending` / `slow_down`（放在 `code` 或 `error`，任意 HTTP 状态）。
+  非 200 的 `slow_down` 仍把间隔加 5 秒。
+  终态（立即失败）：`expired_token` / `access_denied` / `invalid_grant`（可能在 502 `{ code: "upstream_error", message: ... }` 或 200 的 status/code/message 里，报 401 `sign_in_required`）；
+  `consent_required`（403 或 200 的 status/code，报 401 `sign_in_required`）；`account_ceiling`（429，报 429 `rate_limited` 并带上游 message）。
+  200 的 JSON 对象但没有 token 也没有可识别状态（如空对象）按待授权继续；200 但正文不是 JSON 对象（`data: null`，例如门户 HTML）连续 2 次报 502 `upstream_error`，收到可识别响应清零。
 - CLI 的顺序是先提交 consent 再轮询。consent 与用户打开 GitHub 并行，
   不阻塞把授权 URL 交给 magpie。`consent_version=4`。
-- 轮询时其它非 200（含上游偶发 5xx）继续等，直到设备码过期。
-- `consent_required`（401）表示 consent 没有记录；重新登录会重新提交。
+- 非终态的非 200（含上游偶发 5xx、未知 429/4xx）继续轮询，但连续 6 次报 503 `upstream_unavailable`，中途任意 200 清零；404 仍立即报设备码会话已失效（401 `sign_in_required`）。
+- 轮询的总期限由发起时的 `expires_in` 控制，到期报「设备码已过期」401 `sign_in_required`。
 - API Key 登录：`type:"api"` 方法，prompt key `key`，`authorize` 不发网络请求、返回 `{type:"success", key, metadata:{site:"https://inference.freepi.ai"}}`，
   由 magpie 保存为 `{type:"api", key}`；不打印 Key、不把 Key 发往旧版 `/me`/广告/`/client-version`。
   API Key 模式的 `usage` 返回空窗口（官方未公开额度接口）。
