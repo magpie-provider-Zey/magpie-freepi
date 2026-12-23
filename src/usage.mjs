@@ -173,5 +173,14 @@ export function createUsageReader({ client, adKeeper, ttlMs = ME_TTL_MS, now = (
     return me ? buildAccount(me) : { known: false }
   }
 
-  return { read, account }
+  /** Cached /me refill_at (ISO) for this account, or "" when unloaded or stale. No network call. */
+  function refillAt(auth) {
+    const token = tokenOf(auth)
+    if (!token) return ""
+    const hit = cache.get(token)
+    if (!hit || now() >= hit.until) return ""
+    return typeof hit.me?.refill_at === "string" ? hit.me.refill_at : ""
+  }
+
+  return { read, account, refillAt }
 }

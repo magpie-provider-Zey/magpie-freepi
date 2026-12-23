@@ -1,4 +1,4 @@
-import { ORIGIN, INFERENCE_ORIGIN, CLIENT_VERSION, CONSENT_VERSION, REQUEST_TIMEOUT_MS, CHAT_TIMEOUT_MS, STREAM_FIRST_CHUNK_TIMEOUT_MS } from "./provider.mjs"
+import { ORIGIN, INFERENCE_ORIGIN, CONSENT_VERSION, REQUEST_TIMEOUT_MS, CHAT_TIMEOUT_MS, STREAM_FIRST_CHUNK_TIMEOUT_MS, activeClientVersion } from "./provider.mjs"
 
 function localeDefaults() {
   try {
@@ -10,13 +10,15 @@ function localeDefaults() {
 }
 
 const LOCALE = localeDefaults()
-const APP_HEADERS = Object.freeze({
-  "x-client-version": CLIENT_VERSION,
-  "x-client-os": process.platform || "win32",
-  "x-client-arch": process.arch || "x64",
-  "x-client-timezone": LOCALE.timeZone,
-  "x-client-locale": LOCALE.locale,
-})
+function baseAppHeaders() {
+  return {
+    "x-client-version": activeClientVersion(),
+    "x-client-os": process.platform || "win32",
+    "x-client-arch": process.arch || "x64",
+    "x-client-timezone": LOCALE.timeZone,
+    "x-client-locale": LOCALE.locale,
+  }
+}
 
 function timeoutSignal(ms, signal) {
   const list = []
@@ -99,7 +101,7 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
   } = {}) {
     const h = new Headers()
     if (appHeaders) {
-      for (const [key, value] of Object.entries(APP_HEADERS)) h.set(key, value)
+      for (const [key, value] of Object.entries(baseAppHeaders())) h.set(key, value)
     }
     if (token) h.set("authorization", `Bearer ${token}`)
     if (session) h.set("x-session-id", session)
@@ -162,6 +164,16 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
         appHeaders: false,
         signal,
         timeout: 15_000,
+      }))
+    },
+
+    async sessionReset(token, { signal } = {}) {
+      return readJson(await request("/session/reset", {
+        method: "POST",
+        token,
+        appHeaders: false,
+        signal,
+        timeout: 5_000,
       }))
     },
 

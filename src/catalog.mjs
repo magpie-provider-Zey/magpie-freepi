@@ -2,6 +2,8 @@ import {
   CLIENT_VERSION,
   OFFICIAL_API_MODEL_ID,
   PUBLIC_MODEL_IDS,
+  adoptClientVersion,
+  compareClientVersions,
   modelEntry,
   modelsForConfig,
   modelsFromInferenceIds,
@@ -14,33 +16,14 @@ import { redactText } from "./redact.mjs"
 const CATALOG_TTL_MS = 10 * 60_000
 const CATALOG_FAILURE_TTL_MS = 30_000
 
-function versionParts(value) {
-  const raw = String(value ?? "").trim()
-  if (!/^\d+(?:\.\d+)*$/u.test(raw)) return null
-  return raw.split(".").map((part) => Number(part))
-}
-
-function compareVersions(left, right) {
-  const a = versionParts(left)
-  const b = versionParts(right)
-  if (!a || !b) return null
-  const length = Math.max(a.length, b.length)
-  for (let i = 0; i < length; i += 1) {
-    const x = a[i] ?? 0
-    const y = b[i] ?? 0
-    if (x !== y) return x < y ? -1 : 1
-  }
-  return 0
-}
-
 export function checkClientVersion(catalog, current = CLIENT_VERSION) {
   const min = catalog?.min === null || catalog?.min === undefined ? "" : String(catalog.min).trim()
   const latest = catalog?.latest === null || catalog?.latest === undefined ? "" : String(catalog.latest).trim()
-  const belowMin = min ? compareVersions(current, min) === -1 : false
-  const behindLatest = latest ? compareVersions(current, latest) === -1 : false
+  const belowMin = min ? compareClientVersions(current, min) === -1 : false
+  const behindLatest = latest ? compareClientVersions(current, latest) === -1 : false
   const lagging = belowMin || behindLatest
   const message = lagging
-    ? `free-pi 客户端版本落后：当前发送 x-client-version ${current}，/client-version 要求 min=${min || "?"} latest=${latest || "?"}；请更新 src/provider.mjs 的 CLIENT_VERSION（只告警，不改请求头）`
+    ? `free-pi 客户端版本落后：当前发送 x-client-version ${current}，/client-version 要求 min=${min || "?"} latest=${latest || "?"}；请更新 src/provider.mjs 的 CLIENT_VERSION（latest 未在可校准范围内时只告警，不改请求头）`
     : ""
   return {
     current: String(current ?? ""),
@@ -206,16 +189,18 @@ export function createCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtl
     }
   }
 
-  // /client-version 带 min/latest：CLIENT_VERSION 落后时只告警，不改请求头。
+  // /client-version 带 min/latest：latest 在同 0.6 系列且不超过上限时用于 x-client-version；
+  // 取不到 latest 或超出上限时回落静态 CLIENT_VERSION，落后时告警一次。
   function noteVersion(catalog) {
-    const status = checkClientVersion(catalog)
-    if (!status.min && !status.latest) return
-    versionState = { ...status, checkedAt: now() }
-    if (!status.lagging) return
-    const key = `${status.current}|${status.min}|${status.latest}`
+    const adopted = adoptClientVersion(catalog?.latest)
+    const effective = checkClientVersion(catalog, adopted)
+    if (!effective.min && !effective.latest) return
+    versionState = { ...effective, staticCurrent: CLIENT_VERSION, checkedAt: now() }
+    if (!effective.lagging) return
+    const key = `${effective.current}|${effective.min}|${effective.latest}`
     if (key === lastVersionWarnKey) return
     lastVersionWarnKey = key
-    emitWarning(status.message)
+    emitWarning(effective.message)
   }
 
   function prune() {

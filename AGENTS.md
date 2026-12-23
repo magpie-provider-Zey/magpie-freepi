@@ -25,10 +25,10 @@ FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（�
    没有 150s 定时器，也没有定时退避 —— 全部在 `src/ads.mjs` / `src/pacing.mjs`。
 2. **`maxConcurrency: 1`**：服务端同一账号只允许 1 个并发请求。多账号是 magpie 的事，
    不要把插件改成内部账号池 —— 那样会绕过 magpie 的额度路由。402/403/429 后本地短冷却，
-   冷却期回 `429 account_cooldown` + `Retry-After`（模型级 403 不冷却）。
-3. **非 2xx 原样透传**：
-   - 上游状态码、`code`/`message`、必要头（含 `Retry-After`）不改写、不重试；
-   - 仅在 JSON 错误体上追加中文 `hint`（`error.hint` 同步）与 ASCII 头 `x-freepi-error-kind`；
+   冷却期回 `429 account_cooldown` + `Retry-After`（模型级 403 不冷却；402 取 `/me` `refill_at` 剩余时长，未知回落 5 分钟）。
+3. **非 2xx 原样透传（带两处有限自愈）**：
+   - 上游状态码、`code`/`message`、必要头（含 `Retry-After`）不改写；仅在 JSON 错误体上追加中文 `hint`（`error.hint` 同步）与 ASCII 头 `x-freepi-error-kind`；
+   - 自动重试只限：网络错误（600ms + 抖动，一次）；`409 concurrent_session`（每账号 60 秒间隔内最多一次 `POST /session/reset` 后按 `Retry-After`/`retry_after_seconds`/`clears_at` 等待，缺省重试延迟、封顶 30 秒，重试一次）；`403 ads_required`（广告保活开启时 `adKeeper.force` 补看一次广告，成功才重试一次，每请求一次上限）。其余非 2xx 不重试；
    - `401` 仅在正文/业务码有登录失效证据时加 `X-Magpie-Sign-In: expired`，裸 401 不加头；
    - `402` 加 `X-Magpie-Sign-In: kept`，保留上游状态与正文；
    - 上游正文出现 `Note from Freepi:` 旧接口限制提示时（见 `src/freepi-note.mjs`）：2xx 改为 `403 api_key_required`（流式在返回响应头前预读开头帧，命中时直接回真正的 HTTP 403，不先发 200 再给 SSE error 帧），同时按 `api_key_required` 给该账号记 1 分钟冷却（后续直接 `429 account_cooldown` 快速失败），流式签名命中即停读取消上游；非 2xx 保留原状态码并加 `api_key_required` hint/kind，不触发冷却；上游原文保留但经 `redactText` 脱敏（含 `ref` 查询参数）。
@@ -75,7 +75,7 @@ FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（�
 | 文件 | 管什么 |
 |---|---|
 | `index.mjs` | 钩子装配，不放协议细节 |
-| `src/provider.mjs` | 地址、模型事实、MODEL_LIMITS、图标、超时常量 |
+| `src/provider.mjs` | 地址、模型事实、MODEL_LIMITS、图标、超时常量、`x-client-version` 校准状态 |
 | `src/auth.mjs` | JWT、身份、设备码登录 |
 | `src/client.mjs` | 所有 HTTP 请求的唯一出口与公共请求头；流式首包超时 |
 | `src/ads.mjs` | 广告保活调度器（按 token 记账、串行、等待空闲） |
@@ -87,7 +87,7 @@ FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（�
 | `src/sse.mjs` | 行级 SSE 安全网（`[DONE]`、首包/空闲超时、暂留候选帧时继续泵） |
 | `src/errors.mjs` | 错误码、中文 hint、OpenAI 形状错误体 |
 | `src/redact.mjs` | 错误/日志/探测输出脱敏 |
-| `src/cooldown.mjs` | 402/403/429 账号短冷却 |
+| `src/cooldown.mjs` | 402/403/429 账号短冷却、402 refill_at 计算、/session/reset 每账号限频 |
 | `src/pacing.mjs` | 同账号请求节流 + 抖动闸 |
 | `src/options.mjs` | `ads_keepalive` 等插件选项声明与读取 |
 | `src/usage.mjs` | `/me` → 额度窗口（只读，不触发广告） |
@@ -144,7 +144,7 @@ POST /auth/token           → { token } / { status: "pending", retry_after? }�
 GET  /me                   → { handle, tier, allowance_credits, remaining_credits_today, refill_at }
 GET  /ads/next?slot=...    → { ad_id, click_token, ... }
 POST /ads/impression       → { ok: true }
-POST /session/reset        → 上游存在，但插件不调用（历史反代逻辑已删除）
+POST /session/reset        → { released }（只在 409 concurrent_session 时每账号 60 秒最多调用一次，只带 authorization）
 POST /v1/chat/completions  → OpenAI 兼容
 ```
 

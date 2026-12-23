@@ -1,11 +1,11 @@
 import {
   AD_WAIT_MAX_MS,
-  CLIENT_VERSION,
   INFERENCE_ORIGIN,
   ORIGIN,
   PROVIDER,
   STREAM_FIRST_CHUNK_TIMEOUT_MS,
   STREAM_IDLE_TIMEOUT_MS,
+  activeClientVersion,
   apiModelIdOf,
   modelsForApiKey,
   modelsForProvider,
@@ -26,13 +26,14 @@ import { extractFreepiNote } from "./freepi-note.mjs"
 import { redactText } from "./redact.mjs"
 import { newTurnId } from "./ids.mjs"
 import { rewriteServedModelResponse } from "./echo-model.mjs"
-import { createCooldownGate } from "./cooldown.mjs"
+import { createCooldownGate, retryAfterMsOf, createSessionResetLimiter } from "./cooldown.mjs"
 import { createPacingGate } from "./pacing.mjs"
 import { filterModelsForAccount } from "./availability.mjs"
 
 const MODELS_PATH = /\/models\/?$/u
 const CHAT_PATH = /\/chat\/completions\/?$/u
 const NETWORK_RETRIES = 1
+const SESSION_RESET_WAIT_MAX_MS = 30_000
 
 function modelsResponse(models = modelsForProvider()) {
   const data = Object.values(models).map((m) => ({
@@ -65,6 +66,46 @@ function bodyFingerprint(text) {
     hash = Math.imul(hash, 16777619)
   }
   return `${text.length}:${(hash >>> 0).toString(36)}`
+}
+
+// Wait advertised by a 409 concurrent_session: Retry-After header, then body retry_after_seconds
+// or clears_at; 0 when upstream gave no clock (caller falls back to the retry delay).
+function retryWaitMsOf(res, data, now) {
+  const headerMs = retryAfterMsOf(res.headers, now)
+  if (headerMs > 0) return headerMs
+  const seconds = Number(data?.retry_after_seconds)
+  if (Number.isFinite(seconds) && seconds > 0) return Math.round(seconds * 1000)
+  const clearsAt = Date.parse(String(data?.clears_at ?? ""))
+  if (Number.isFinite(clearsAt)) {
+    const left = clearsAt - now()
+    if (left > 0) return left
+  }
+  return 0
+}
+
+// Conservative field spelling normalization: only map spellings the upstream may not accept
+// when the target key is absent; unknown fields and already-present keys stay untouched.
+function normalizeChatBody(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false
+  let changed = false
+  if (Array.isArray(body.messages)) {
+    const hasSystem = body.messages.some((message) => message && typeof message === "object" && message.role === "system")
+    if (!hasSystem) {
+      for (const message of body.messages) {
+        if (!message || typeof message !== "object" || Array.isArray(message)) continue
+        if (message.role === "developer") {
+          message.role = "system"
+          changed = true
+        }
+      }
+    }
+  }
+  if (body.max_completion_tokens !== undefined && body.max_completion_tokens !== null && body.max_tokens === undefined) {
+    body.max_tokens = body.max_completion_tokens
+    delete body.max_completion_tokens
+    changed = true
+  }
+  return changed
 }
 
 function timeoutMessage(err) {
@@ -135,7 +176,7 @@ function decorateError(res, { signIn = "", info }) {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
-async function passThrough(res, { cooldownGate, token } = {}) {
+async function passThrough(res, { cooldownGate, token, refillAt = "" } = {}) {
   const status = res.status
 
   if (status === 401) {
@@ -158,7 +199,7 @@ async function passThrough(res, { cooldownGate, token } = {}) {
 
   const info = await inspectError(res)
   if (info.kind !== "api_key_required") {
-    cooldownGate?.noteFailure(token, status, res.headers, { code: codeOfBody(info.data) })
+    cooldownGate?.noteFailure(token, status, res.headers, { code: codeOfBody(info.data), refillAt })
   }
   const signIn = status === 402 ? "kept" : ""
 
@@ -185,6 +226,7 @@ export function createRelay({
   now = () => Date.now(),
   pacing,
   cooldownGate,
+  sessionResetLimiter,
   usageReader,
   adsEnabled = () => true,
   adWaitMs = AD_WAIT_MAX_MS,
@@ -196,6 +238,19 @@ export function createRelay({
 
   const gate = pacing ?? createPacingGate({ now, sleep: sleepImpl, random })
   const cooldown = cooldownGate ?? createCooldownGate({ now })
+  const resetLimiter = sessionResetLimiter ?? createSessionResetLimiter({ now })
+
+  function retryDelay() {
+    const jitter = retryJitterMs > 0 ? Math.floor(Math.min(Math.max(random(), 0), 1) * retryJitterMs) : 0
+    return Math.max(0, retryDelayMs) + jitter
+  }
+
+  async function discard(res) {
+    try {
+      await res.body?.cancel?.()
+    } catch {
+    }
+  }
 
   async function send({ auth, token, bodyText, stream, signal, turnId, model, apiKeyMode }) {
     const sessionId = adKeeper?.sessionFor(auth) || sessionIdOf(auth, token)
@@ -203,16 +258,17 @@ export function createRelay({
     // only, with no legacy CLI headers. Legacy OAuth mode keeps the CLI-matched headers.
     const headers = apiKeyMode ? {} : {
       "x-session-id": sessionId,
-      "x-client-version": CLIENT_VERSION,
+      "x-client-version": activeClientVersion(),
       "x-ad-context": "none",
       "x-turn-id": turnId || newTurnId(),
     }
     const origin = apiKeyMode ? INFERENCE_ORIGIN : ORIGIN
-    let attempts = 0
-    while (attempts <= NETWORK_RETRIES) {
+    let networkAttempts = 0
+    let resetUsed = false
+    let adsRetryUsed = false
+    while (true) {
       const cooling = cooldown.remaining(token)
       if (cooling > 0) return cooldownResponse(cooling)
-      attempts += 1
       let res
       try {
         await gate.acquire(token)
@@ -225,13 +281,14 @@ export function createRelay({
         if (err.status === 504) {
           return errorResponse(504, CODES.upstreamTimeout, timeoutMessage(err))
         }
-        if (attempts <= NETWORK_RETRIES) {
-          const jitter = retryJitterMs > 0 ? Math.floor(Math.min(Math.max(random(), 0), 1) * retryJitterMs) : 0
-          await sleepImpl(Math.max(0, retryDelayMs) + jitter)
+        if (networkAttempts < NETWORK_RETRIES) {
+          networkAttempts += 1
+          await sleepImpl(retryDelay())
           continue
         }
         return errorResponse(503, CODES.upstreamUnavailable, `连接 free-pi 失败：${err.message}`)
       }
+      networkAttempts = 0
       if (res.status >= 200 && res.status < 300) {
         let noteHit = false
         let response
@@ -250,9 +307,50 @@ export function createRelay({
         if (!noteHit) cooldown.noteSuccess(token)
         return response
       }
-      return await passThrough(res, { cooldownGate: cooldown, token })
+
+      // 409 concurrent_session: at most one /session/reset per account per interval, then retry once
+      // after the advertised wait (falling back to the network retry delay).
+      if (!apiKeyMode && res.status === 409 && typeof client.sessionReset === "function" && !resetUsed) {
+        const info = await inspectError(res)
+        const code = codeOfBody(info.data).toLowerCase()
+        if (code === "concurrent_session" && resetLimiter.take(token)) {
+          resetUsed = true
+          await discard(res)
+          try {
+            await client.sessionReset(token)
+          } catch {
+          }
+          const wait = retryWaitMsOf(res, info.data, now)
+          await sleepImpl(wait > 0 ? Math.min(wait, SESSION_RESET_WAIT_MAX_MS) : retryDelay())
+          continue
+        }
+      }
+
+      // 403 ads_required: watch one ad now (next + impression), then retry once per request.
+      if (!apiKeyMode && res.status === 403 && !adsRetryUsed && adsEnabled() && adKeeper && typeof adKeeper.force === "function") {
+        const kind = (await inspectError(res)).kind
+        if (kind === "ads_required") {
+          adsRetryUsed = true
+          let forced = null
+          try {
+            forced = await adKeeper.force(auth)
+          } catch {
+          }
+          if (forced?.ok === true) {
+            await discard(res)
+            // Ad flow may have taken a while: respect any cooldown the same account picked up meanwhile.
+            const cooling = cooldown.remaining(token)
+            if (cooling > 0) return cooldownResponse(cooling)
+            continue
+          }
+        }
+      }
+
+      const refillAt = res.status === 402 && typeof usageReader?.refillAt === "function"
+        ? await Promise.resolve(usageReader.refillAt(auth)).then((value) => String(value ?? ""), () => "")
+        : ""
+      return await passThrough(res, { cooldownGate: cooldown, token, refillAt })
     }
-    return errorResponse(503, CODES.upstreamUnavailable, "free-pi 没有返回响应")
   }
 
   return async function relayFetch(input, init) {
@@ -313,8 +411,13 @@ export function createRelay({
     const publicModel = publicModelIdOf(requested)
     const model = apiModelIdOf(requested)
     if (!model) return errorResponse(400, CODES.invalidRequest, "请求里没有 model")
-    if (rawModel !== model) body.model = model
-    const bodyText = rawModel === model ? text : JSON.stringify(body)
+    let bodyChanged = false
+    if (rawModel !== model) {
+      body.model = model
+      bodyChanged = true
+    }
+    if (normalizeChatBody(body)) bodyChanged = true
+    const bodyText = bodyChanged ? JSON.stringify(body) : text
 
     const stream = body.stream === true
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)

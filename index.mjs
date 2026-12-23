@@ -19,6 +19,7 @@ import { createUsageReader } from "./src/usage.mjs"
 import { createCatalogReader, createCatalogStore, createInferenceCatalogReader } from "./src/catalog.mjs"
 import { filterModelsForAccount } from "./src/availability.mjs"
 import { createRelay } from "./src/relay.mjs"
+import { createSessionResetLimiter } from "./src/cooldown.mjs"
 import { CODES, errorResponse } from "./src/errors.mjs"
 import { PLUGIN_OPTIONS, adsKeepaliveEnabled } from "./src/options.mjs"
 import { createPacingGate } from "./src/pacing.mjs"
@@ -32,6 +33,8 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
   const fetchImpl = typeof options?.fetch === "function" ? options.fetch : globalThis.fetch
   const client = createClient({ fetchImpl })
   const pacing = createPacingGate()
+  // Shared across loader instances so the 409 concurrent_session reset cap stays per account per minute.
+  const sessionResetLimiter = createSessionResetLimiter()
   const adKeeper = createAdKeeper({ client, fetchImpl, logger: options?.logger, pacing })
   const usageReader = createUsageReader({ client })
   const catalogStore = createCatalogStore()
@@ -175,6 +178,7 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
             inferenceCatalogReader,
             catalogStore,
             pacing,
+            sessionResetLimiter,
             usageReader,
             adsEnabled,
           }),

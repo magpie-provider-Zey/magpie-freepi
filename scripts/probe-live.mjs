@@ -6,11 +6,12 @@ import { createClient } from "../src/client.mjs"
 import { createAdKeeper } from "../src/ads.mjs"
 import {
   BASE,
-  CLIENT_VERSION,
   INFERENCE_BASE,
   INFERENCE_ORIGIN,
   OFFICIAL_API_MODEL_ID,
   ORIGIN,
+  activeClientVersion,
+  adoptClientVersion,
 } from "../src/provider.mjs"
 import { redactText } from "../src/redact.mjs"
 
@@ -109,6 +110,12 @@ const profile = meResponse.data ?? {}
 console.log(`/me 200  handle=${profile.handle ?? "?"} tier=${profile.tier ?? "?"} `
   + `credits=${profile.remaining_credits_today ?? "?"}/${profile.allowance_credits ?? "?"}`)
 
+const catalogResponse = await client.clientVersion(token)
+if (catalogResponse.status === 200 && catalogResponse.data?.latest) {
+  const adopted = adoptClientVersion(catalogResponse.data.latest)
+  console.log(`client-version latest=${catalogResponse.data.latest} -> x-client-version ${adopted}`)
+}
+
 const keeper = createAdKeeper({ client })
 const auth = { access: token, uid: profile.user_id }
 const adResult = await keeper.force(auth)
@@ -119,7 +126,7 @@ const chatResponse = await client.chat({
   stream: false,
   headers: {
     "x-session-id": keeper.sessionFor(auth),
-    "x-client-version": CLIENT_VERSION,
+    "x-client-version": activeClientVersion(),
     "x-ad-context": "none",
     "x-turn-id": keeper.turnIdFor(auth),
   },

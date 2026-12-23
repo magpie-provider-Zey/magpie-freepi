@@ -20,7 +20,7 @@
 ## 通道形状
 
 - 上游是 OpenAI 兼容的反代。免费额度靠两个额外动作维持：
-  看广告并上报曝光；同一账号同时只允许一个请求（冲突时上游返回 409/429，插件不调用 `/session/reset`，历史反代逻辑已删除）。
+  看广告并上报曝光；同一账号同时只允许一个请求（冲突时上游返回 409/429；插件只在 `409 concurrent_session` 时于每账号 60 秒间隔内最多一次 `POST /session/reset` 后重试一次，429 原样透传）。
 - 插件把这两件事都放在进程内完成，不再需要 freepi-proxy 的 Python 进程。
 - 上游没有 `/v1/models`（实测 404），模型表必须静态写死，或从
   `GET /client-version` 动态拉。
@@ -37,15 +37,15 @@ GET  /client-version       → 官方 CLI 的模型目录
 POST /auth/consent         → { session_id, consent_version }
 GET  /ads/next?slot=…      → 一条广告
 POST /ads/impression       → 上报曝光（保活的关键一步）
-POST /session/reset        → 上游存在但插件不调用（历史反代逻辑已删除）
+POST /session/reset        → 释放卡住的并发会话（只在 `409 concurrent_session` 时每账号 60 秒最多一次，只带 authorization）
 POST /v1/chat/completions  → OpenAI 兼容对话（流式/非流式）
 ```
 
 - 请求头按 free-pi-cli：`/ads/next` 带 `x-client-version` / `x-client-os` /
   `x-client-arch` / `x-client-timezone` / `x-client-locale`；chat 的 provider 头
   由 relay 统一加：`x-session-id` / `x-client-version` / `x-ad-context: none` /
-  `x-turn-id`；`/me`、`/auth` 只带必要的 authorization（`/session/reset` 插件不调用）。
-- 官方客户端版本：服务端当前要求最低 **0.6.28**；本机补丁 `CLIENT_VERSION` 为 **0.6.36**（上游 0.1.11 原树写 0.6.23）。`/client-version` 返回 min/latest，落后时只告警不改请求头。
+  `x-turn-id`；`/me`、`/auth`、`/session/reset` 只带必要的 authorization。
+- 官方客户端版本：服务端当前要求最低 **0.6.28**；静态 `CLIENT_VERSION` 为 **0.6.36**（上游 0.1.11 原树写 0.6.23）。`/client-version` 返回 min/latest：latest 是同 `0.6.x` 三段版本号、不低于 `0.6.36`、不超过上限 `0.6.99` 时会被采用并用于 `x-client-version`（单调只升不降）；latest 缺失/非法/超上限或拉取失败时回落静态 0.6.36 并告警。
   升级时先改 `src/provider.mjs` 的 `CLIENT_VERSION`，再重新跑 `scripts/probe-live.mjs`。
 
 ## 登录
@@ -152,16 +152,18 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
   - 流式不使用 600 秒总超时：连接阶段用首包超时（默认 60 秒），读取阶段用首包/空闲超时（默认 60s / 300s），
     超时或读流失败会发出 SSE error 帧（`stream_first_chunk_timeout` / `stream_idle_timeout` / `stream_error`）后结束。
   - 不做整段缓冲，按行实时转换。
-- 非 2xx 状态码、正文与头（含 `Retry-After`）原样透传，不本地改写、不本地重试；仅在 JSON 错误体上追加中文
+- 非 2xx 状态码、正文与头（含 `Retry-After`）原样透传，不本地改写；仅在 JSON 错误体上追加中文
   `hint` 字段（同时加 ASCII 响应头 `x-freepi-error-kind`），不改上游 `code`/`message`。
+  例外（自动恢复）：`409 concurrent_session` 每账号 60 秒间隔内最多一次 `POST /session/reset`（失败忽略），再按 `Retry-After`/正文 `retry_after_seconds`/`clears_at` 等待（无则用默认重试延迟，封顶 30 秒）重试一次；重试仍 409 就原样透传。`403 ads_required` 在广告保活开启时调用一次 `force` 补看广告（`/ads/next` → `/ads/impression`），成功才重试一次，失败或关闭保活时原样透传 403。
+- 请求体字段保守归一：只在键缺失时把 `developer` 角色映射为 `system`（请求里没有 `system` 角色消息时）、`max_completion_tokens` 映射为 `max_tokens`；未知字段与已存在的键不动。
 - 401 仅在正文/业务码有登录失效证据时加 `X-Magpie-Sign-In: expired`；裸 401 不加头。
 - 402 加 `X-Magpie-Sign-In: kept`。
 - 403 / 404 / 426 / 429 / 5xx 保留状态与头；403/404/426/429/5xx 按 `errors.mjs` 的 `classifyUpstream` 给出中文 hint。
-- 按账号短冷却：402 冷却 5 分钟、403（通用/风控）1 分钟、429 按 `Retry-After`（缺省 60 秒，上限 30 分钟）；
+- 按账号短冷却：402 取 `/me` 的 `refill_at` 剩余时长（未知/非法/已过期回落 5 分钟）、403（通用/风控）1 分钟、429 按 `Retry-After`（缺省 60 秒，上限 30 分钟）；
   冷却期内在本地回 429 `account_cooldown` + `Retry-After`，不发上游。模型级 403（`model_requires_credits` /
   `premium_allowance` / `reward_required` / `ads_required` / `consent_required`）不触发账号冷却。
   2xx 命中旧接口 `Note from Freepi:` 提示并按 `api_key_required` 拦截后冷却 1 分钟（`DEFAULT_COOLDOWN_API_KEY_MS`）。
-- 只有网络错误做一次有限重试（600ms + 0–300ms 抖动）；不支持的端点回 501，不能用 404（会被当成模型不存在而搁置模型）。
+- 除了上述 `concurrent_session`/`ads_required` 自动恢复，只有网络错误做一次有限重试（600ms + 0–300ms 抖动）；不支持的端点回 501，不能用 404（会被当成模型不存在而搁置模型）。
 - 错误文本、日志与探测输出统一经 `src/redact.mjs` 脱敏（Bearer/JWT/token 字段/key）；非法 JSON 只报字符数，不回显正文。
 
 ## Freepi Note 拦截

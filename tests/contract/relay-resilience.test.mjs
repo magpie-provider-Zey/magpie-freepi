@@ -428,6 +428,77 @@ test("relay timeout message has a single prefix", async () => {
   assert.equal(secondBody.error.message, "等待 free-pi 超时：inner reason")
 })
 
+test("relay request body: developer role and max_completion_tokens normalize only when the target is absent", async () => {
+  const client = clientFrom([json({ model: "particle", choices: [] })])
+  const relay = relayFor(client)
+  const response = await relay(CHAT_URL, chatInit({
+    model: "particle",
+    messages: [{ role: "developer", content: "be brief" }, { role: "user", content: "hi" }],
+    max_completion_tokens: 64,
+    unknown_field: { keep: true },
+    parallel_tool_calls: false,
+  }))
+  assert.equal(response.status, 200)
+  const sent = JSON.parse(client.chatCalls[0].bodyText)
+  assert.equal(sent.messages[0].role, "system", "developer maps to system when no system message exists")
+  assert.equal(sent.max_tokens, 64, "max_completion_tokens maps to max_tokens")
+  assert.equal("max_completion_tokens" in sent, false)
+  assert.deepEqual(sent.unknown_field, { keep: true }, "unknown fields stay untouched")
+  assert.equal(sent.parallel_tool_calls, false)
+
+  const bothClient = clientFrom([json({ model: "particle", choices: [] })])
+  const bothResponse = await relayFor(bothClient)(CHAT_URL, chatInit({
+    model: "particle",
+    messages: [{ role: "developer", content: "dev" }, { role: "system", content: "sys" }, { role: "user", content: "hi" }],
+    max_completion_tokens: 64,
+    max_tokens: 128,
+  }))
+  assert.equal(bothResponse.status, 200)
+  const bothSent = JSON.parse(bothClient.chatCalls[0].bodyText)
+  assert.equal(bothSent.messages[0].role, "developer", "existing system message wins: developer is not rewritten")
+  assert.equal(bothSent.messages[1].role, "system")
+  assert.equal(bothSent.max_tokens, 128, "existing max_tokens is not overwritten")
+  assert.equal(bothSent.max_completion_tokens, 64, "existing max_completion_tokens is preserved")
+})
+
+test("relay 402 uses /me refill_at as cooldown and falls back to 5 minutes when unknown", async () => {
+  const base = Date.parse("2026-12-23T12:00:00Z")
+  let clock = base
+  const gate = createCooldownGate({ now: () => clock })
+  const knownClient = clientFrom([json({ code: "insufficient_credits", message: "no credits" }, 402)])
+  const knownRelay = createRelay({
+    getAuth: async () => ({ access: "tok-402-refill", uid: "uuid-1" }),
+    client: knownClient,
+    adKeeper: adsStub(),
+    sleepImpl: async () => {},
+    now: () => clock,
+    cooldownGate: gate,
+    usageReader: { refillAt: () => new Date(base + 2 * 60_000).toISOString() },
+  })
+  const first = await knownRelay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(first.status, 402)
+  assert.equal(gate.remaining("tok-402-refill"), 2 * 60_000)
+
+  const cooled = await knownRelay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(cooled.status, 429)
+  assert.equal(cooled.headers.get("retry-after"), "120")
+  assert.equal((await cooled.json()).error.code, "account_cooldown")
+
+  const unknownGate = createCooldownGate({ now: () => clock })
+  const unknownClient = clientFrom([json({ code: "insufficient_credits" }, 402)])
+  const unknownRelay = createRelay({
+    getAuth: async () => ({ access: "tok-402-unknown", uid: "uuid-1" }),
+    client: unknownClient,
+    adKeeper: adsStub(),
+    sleepImpl: async () => {},
+    now: () => clock,
+    cooldownGate: unknownGate,
+  })
+  const seconds = await unknownRelay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(seconds.status, 402)
+  assert.equal(unknownGate.remaining("tok-402-unknown"), 5 * 60_000)
+})
+
 test("relay redacts auth errors and network retry uses delay + jitter", async () => {
   const failingAuth = createRelay({
     getAuth: async () => {

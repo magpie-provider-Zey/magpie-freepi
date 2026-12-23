@@ -5,18 +5,24 @@ import {
   API_MODEL_IDS,
   CLIENT_VERSION,
   CONTEXT_NORMALIZED_LIMIT,
+  MAX_CLIENT_VERSION,
   MODEL_DEFS,
   MODEL_INPUTS,
   MODEL_LIMITS,
   MODEL_TAG_MAX_LENGTH,
   PUBLIC_MODEL_IDS,
+  activeClientVersion,
+  adoptClientVersion,
   apiModelIdOf,
+  compareClientVersions,
   mergeModelTag,
   modelEntry,
   modelsForConfig,
   modelsForProvider,
   publicModelIdOf,
+  resetClientVersion,
   stripModelPrefix,
+  usableClientVersion,
 } from "../../src/provider.mjs"
 import { catalogName, checkClientVersion, createCatalogReader, entryFromCatalog, modelsFromCatalog } from "../../src/catalog.mjs"
 
@@ -323,7 +329,8 @@ test("createCatalogReader：缓存、stale 回退、失败负缓存、并发合�
   assert.equal(await empty.read({ access: "other" }), null)
   assert.equal(calls, callsAfterEmptyFailure)
 
-  // /client-version 的 min/latest 版本校验：落后时告警一次，不改请求头（CLIENT_VERSION 仍为 0.6.36）。
+  // /client-version 的 min/latest 版本校准：latest 在 0.6 系列上限内被采用为 x-client-version，不再告警。
+  resetClientVersion()
   const versionWarnings = []
   const versionClient = {
     async clientVersion() {
@@ -340,22 +347,79 @@ test("createCatalogReader：缓存、stale 回退、失败负缓存、并发合�
   const versionReader = createCatalogReader({ client: versionClient, logger: (message) => versionWarnings.push(message) })
   const versionModels = await versionReader.read({ access: "tok-version-lag" })
   assert.equal(Object.keys(versionModels).length, 1)
-  assert.equal(versionWarnings.length, 1)
-  assert.match(versionWarnings[0], /0\.6\.36/u)
-  assert.match(versionWarnings[0], /0\.6\.40/u)
-  assert.match(versionWarnings[0], /0\.6\.41/u)
+  assert.equal(versionWarnings.length, 0, "latest 被采用后不再告警")
+  assert.equal(activeClientVersion(), "0.6.41")
   const versionStatus = versionReader.versionStatus()
-  assert.equal(versionStatus.current, CLIENT_VERSION)
-  assert.equal(versionStatus.current, "0.6.36", "请求头版本常量不能被 catalog 改掉")
-  assert.equal(versionStatus.belowMin, true)
-  assert.equal(versionStatus.behindLatest, true)
-  assert.equal(versionStatus.lagging, true)
+  assert.equal(versionStatus.current, "0.6.41")
+  assert.equal(versionStatus.staticCurrent, CLIENT_VERSION)
+  assert.equal(versionStatus.belowMin, false)
+  assert.equal(versionStatus.behindLatest, false)
+  assert.equal(versionStatus.lagging, false)
+
+  // latest 超出上限：不采用，回落静态 CLIENT_VERSION 并告警一次。
+  resetClientVersion()
+  const cappedWarnings = []
+  const cappedReader = createCatalogReader({
+    client: {
+      async clientVersion() {
+        return {
+          status: 200,
+          data: {
+            min: "0.6.28",
+            latest: "0.6.100",
+            models: [{ id: "particle", display_name: "Particle-1", free: true }],
+          },
+        }
+      },
+    },
+    logger: (message) => cappedWarnings.push(message),
+  })
+  await cappedReader.read({ access: "tok-version-capped" })
+  assert.equal(cappedWarnings.length, 1)
+  assert.equal(activeClientVersion(), CLIENT_VERSION)
+  assert.equal(cappedReader.versionStatus().current, CLIENT_VERSION)
+  assert.equal(cappedReader.versionStatus().lagging, true)
+  assert.match(cappedWarnings[0], /0\.6\.100/u)
+
+  // latest 缺失 / 非版本号：回落静态值，min 落后时告警。
+  resetClientVersion()
+  const minOnlyWarnings = []
+  const minOnlyReader = createCatalogReader({
+    client: {
+      async clientVersion() {
+        return {
+          status: 200,
+          data: { min: "0.6.40", models: [{ id: "particle", display_name: "Particle-1", free: true }] },
+        }
+      },
+    },
+    logger: (message) => minOnlyWarnings.push(message),
+  })
+  await minOnlyReader.read({ access: "tok-version-min" })
+  assert.equal(minOnlyWarnings.length, 1)
+  assert.equal(activeClientVersion(), CLIENT_VERSION)
+  assert.equal(minOnlyReader.versionStatus().belowMin, true)
+
+  // 拉取失败：保留静态 CLIENT_VERSION。
+  resetClientVersion()
+  const failingReader = createCatalogReader({
+    client: {
+      async clientVersion() {
+        throw new Error("network down")
+      },
+    },
+  })
+  await failingReader.read({ access: "tok-version-fail" })
+  assert.equal(activeClientVersion(), CLIENT_VERSION)
+  assert.equal(failingReader.versionStatus(), null)
 
   const behindOnly = checkClientVersion({ min: "0.6.28", latest: "0.6.40" })
   assert.equal(behindOnly.belowMin, false)
   assert.equal(behindOnly.behindLatest, true)
   assert.equal(behindOnly.lagging, true)
+  assert.equal(behindOnly.current, CLIENT_VERSION)
 
+  resetClientVersion()
   const okWarnings = []
   const okReader = createCatalogReader({
     client: {
@@ -377,6 +441,34 @@ test("createCatalogReader：缓存、stale 回退、失败负缓存、并发合�
   assert.equal(okReader.versionStatus().lagging, false)
   assert.equal(okReader.versionStatus().belowMin, false)
   assert.equal(okReader.versionStatus().behindLatest, false)
+})
+
+test("usableClientVersion / adoptClientVersion：同 0.6 系列上限内单调采用，其余回落静态值", () => {
+  resetClientVersion()
+  assert.equal(MAX_CLIENT_VERSION, "0.6.99")
+  assert.equal(compareClientVersions("0.6.36", "0.6.41"), -1)
+  assert.equal(compareClientVersions("0.6.41", "0.6.41"), 0)
+  assert.equal(compareClientVersions("0.6.41", "0.6.40"), 1)
+  assert.equal(compareClientVersions("bad", "0.6.41"), null)
+
+  assert.equal(usableClientVersion("0.6.41"), "0.6.41")
+  assert.equal(usableClientVersion(" 0.6.36 "), "0.6.36")
+  assert.equal(usableClientVersion("0.6.35"), "", "不能低于静态值")
+  assert.equal(usableClientVersion("0.6.100"), "", "超出上限")
+  assert.equal(usableClientVersion("0.7.0"), "", "跨系列")
+  assert.equal(usableClientVersion("0.6"), "", "不是三段版本号")
+  assert.equal(usableClientVersion("0.6.41-beta"), "")
+  assert.equal(usableClientVersion(""), "")
+  assert.equal(usableClientVersion(null), "")
+
+  assert.equal(adoptClientVersion("0.6.41"), "0.6.41")
+  assert.equal(activeClientVersion(), "0.6.41")
+  assert.equal(adoptClientVersion("0.6.38"), "0.6.41", "不回退到旧 latest")
+  assert.equal(adoptClientVersion("0.6.100"), "0.6.41", "超上限不变")
+  assert.equal(adoptClientVersion("bad"), "0.6.41")
+  assert.equal(resetClientVersion(), CLIENT_VERSION)
+  assert.equal(activeClientVersion(), CLIENT_VERSION)
+  assert.equal(adoptClientVersion(undefined), CLIENT_VERSION)
 })
 
 test("stripModelPrefix 去掉 magpie 的 provider 前缀；公开 id 与 raw id 双向映射", () => {

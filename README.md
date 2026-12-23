@@ -20,7 +20,7 @@
 > 非官方插件，与 free-pi / freepi.ai 没有隶属或合作关系。
 > 私人仓库，请勿外传或公开分发。登录即表示同意 free-pi 的条款；免费版靠展示广告维持，并可能用对话训练模型。
 
-把 [magpie](https://usemagpie.ai) 接到 free-pi（freepi.ai）的模型池。`CLIENT_VERSION` 为 **0.6.36**（服务端最低 0.6.28）；旧版模型目录优先读取线上 `/client-version`，拉不到时使用随包静态兜底表；官方 Inference API 支持 **API Key 登录**（base URL `https://inference.freepi.ai/v1`，模型 `deepseek-v4.1-flash`）。
+把 [magpie](https://usemagpie.ai) 接到 free-pi（freepi.ai）的模型池。`CLIENT_VERSION` 为 **0.6.36**（服务端最低 0.6.28），读到 `/client-version` 的 `latest` 且在同 0.6 系列上限内时会把 `x-client-version` 校准为 `latest`，取不到或超出上限回落 0.6.36；旧版模型目录优先读取线上 `/client-version`，拉不到时使用随包静态兜底表；官方 Inference API 支持 **API Key 登录**（base URL `https://inference.freepi.ai/v1`，模型 `deepseek-v4.1-flash`）。
 
 ## 通道
 
@@ -31,8 +31,9 @@
 - 流式对话：支持流式与非流式；所有 2xx 成功响应经安全网把 `model` 统一改写为请求的公开模型 id（上游 raw id、`deepseek-ai/...` 等厂商池标签与真实换模型都不透传，旧 raw 请求也归一公开 id），`reasoning_content` ↔ `reasoning` 双写、缺 `[DONE]` 自动补齐、收到 `[DONE]` 立即停读，并有首包与空闲超时。非流式 2xx 即使没有 json content-type 也会尝试解析 JSON 并改写。
 - 只读钩子（`loader` / `provider.models` / `usage`）不触发广告。
 - 同账号的广告与对话串行执行并带小幅抖动。
-- 非 2xx 错误保留状态码、`code` / `message` 与 `Retry-After`，只在 JSON 错误体追加中文 `hint`（`error.hint`）和 `x-freepi-error-kind` 头；插件不自动重试、不自动换号。
-- 冷却：收到 402 / 403 / 429 后进入账号级短冷却（402 为 5 分钟、403 为 1 分钟、429 按 `Retry-After`，上限 30 分钟），期间返回 `429 account_cooldown` 与 `Retry-After`。200 响应命中旧接口 `Note from Freepi:` 提示并按 `api_key_required` 拦截后也冷却 1 分钟；非 2xx 的 `api_key_required` 不触发冷却。
+- 非 2xx 错误保留状态码、`code` / `message` 与 `Retry-After`，只在 JSON 错误体追加中文 `hint`（`error.hint`）和 `x-freepi-error-kind` 头；插件不自动换号。例外：`409 concurrent_session` 会在同账号 60 秒间隔内最多一次 `POST /session/reset` 后按 `Retry-After` 重试一次；`403 ads_required` 会在广告保活开启时补看一次广告（`/ads/next` → `/ads/impression`）后重试一次；网络错误重试一次。
+- 冷却：收到 402 / 403 / 429 后进入账号级短冷却（402 取 `/me` 的 `refill_at` 剩余时长、未知或已过期回落 5 分钟；403 为 1 分钟；429 按 `Retry-After`，缺省 60 秒；上限 30 分钟），期间返回 `429 account_cooldown` 与 `Retry-After`。200 响应命中旧接口 `Note from Freepi:` 提示并按 `api_key_required` 拦截后也冷却 1 分钟；非 2xx 的 `api_key_required` 不触发冷却。
+- 请求体字段保守归一（仅在目标键缺失时）：`developer` 角色改为 `system`（请求里没有 `system` 消息时）、`max_completion_tokens` 改名为 `max_tokens`；未知字段和已存在的键保持原样。
 - 错误文本、日志与探测输出统一经 `src/redact.mjs` 脱敏（Bearer / JWT / token 字段 / `ref` 查询参数）。
 
 ## 模型目录
@@ -176,7 +177,8 @@ PROVENANCE.md             来源与本地打磨记录
 - **旧端点提示拦截**：`Note from Freepi:` 提示在 2xx 非流式响应中改为 `403 api_key_required`；流式响应在把响应头交给宿主前先预读开头帧，确认是普通回答（或 `[DONE]`）才返回 200 并把已读帧原样回放，命中提示则直接返回 `403 api_key_required` JSON（不先发 200 + SSE error 帧），让 magpie 识别失败并换组内下一个成员。开头预读阶段把 `:` 注释和 `event:` / `id:` / `retry:` 元数据行一律当元数据（即使上游用 `text/plain` 发流式 `: keepalive` 也不提前判定）。若普通回答已经流出后正文才出现提示，仍按 SSE error 帧（`code/api_key_required`、`status:403`、中文 hint 与脱敏原文）+ `[DONE]` 截断。2xx 命中提示后该账号冷却 1 分钟，后续请求直接 `429 account_cooldown`。流式在签名短语命中时立即停读并取消上游，不再等 `blocked later.` 或 EOF。非 2xx 提示保留原状态码并加 hint，不触发冷却。识别依赖 `Note from Freepi:` + 签名短语（`create a free API key` / `this endpoint is for Freepi` / `inference.freepi.ai/v1`），纯文本场景跨多行可识别。流式开头预读会让普通回答的响应头等到第一段可判定内容到达才发出（通常就是首字；最长受首包 60 秒超时约束）。
 - 所有 2xx 响应的 `model` 都无条件改写为请求的公开模型 id（`deepseek-ai/...`、`z-ai/...` 等厂商前缀与未知 raw id 都不透传；旧 raw 请求归一公开 id），`served` 与请求的公开 id 一致；上游真实换模型不对外可见。
 - 模型上下文/输出值来自公开模型页与 OpenRouter 复核（见模型目录）；没有公开值的模型省略 `limit` 不猜；目录未提供 `reasoning_efforts` 时不生成 `variants`。
-- 402 / 403 / 429 冷却为账号级短冷却（402 5 分钟、403 1 分钟、429 按 `Retry-After` 上限 30 分钟）；模型级 403 不冷却，但连续失败可能让整号短暂等待。2xx 旧接口提示拦截后按 `api_key_required` 冷却 1 分钟。
+- 402 / 403 / 429 冷却为账号级短冷却（402 取 `/me` `refill_at` 剩余时长，未知或已过期回落 5 分钟；403 1 分钟、429 按 `Retry-After` 缺省 60 秒；上限 30 分钟）；模型级 403 不冷却，但连续失败可能让整号短暂等待。2xx 旧接口提示拦截后按 `api_key_required` 冷却 1 分钟。
+- 自动重试仅限三种：网络错误、`409 concurrent_session`（每账号 60 秒内最多一次 `/session/reset` 后按上游等待重试一次）、`403 ads_required`（广告保活开启时补看一次广告后重试一次，每请求一次上限）；其余非 2xx 原样透传。
 - 关闭 `ads_keepalive` 后插件不发任何广告请求，免费额度可能无法保活。
 
 ## 许可与来源

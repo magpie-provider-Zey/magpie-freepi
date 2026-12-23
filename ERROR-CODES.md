@@ -25,7 +25,7 @@
 | `session_expired` | token 被上游 401 拒绝 |
 | `invalid_request` | 请求体不是 JSON、缺 `model` |
 | `rate_limited` | 保留未使用：当前 402/409/426/429 等非 2xx 原样透传，由宿主处理 |
-| `account_cooldown` | 本地短冷却：402/403/429 或 2xx 命中旧接口提示后的冷却期内不发上游，回 429 + `Retry-After` |
+| `account_cooldown` | 本地短冷却：402/403/429 或 2xx 命中旧接口提示后的冷却期内不发上游，回 429 + `Retry-After`（402 取 `/me` refill_at，未知回落 5 分钟） |
 | `upstream_unavailable` | 连不上 free-pi（网络错误、5xx 重试后） |
 | `upstream_timeout` | 等待上游超时（含流式首包超时） |
 | `stream_first_chunk_timeout` | SSE 已 200 后首包超时（SSE error 帧，504） |
@@ -44,12 +44,14 @@
 | `2xx` 流式 | 开头预读 + SSE 安全网包装 | 先预读开头帧直到能判定不是 `Note from Freepi:` 提示（或 `[DONE]`/结束）；命中提示直接返回 `403` JSON（不先发 200），让宿主把这次调用当失败并换人；判定普通回答后原样回放已读帧再继续逐行透传；`model` 无条件改写为请求的公开模型 id、reasoning 双写；缺 `[DONE]` 补齐、收到 `[DONE]` 停读；首包/空闲超时；普通回答已流出后正文才出现提示时，仍丢弃候选帧并输出 SSE error 帧（`code: api_key_required`、`status: 403`）后补 `[DONE]`，不把提示当 assistant 文本；命中后该账号冷却 1 分钟 |
 | `2xx` 非流式 | 解析 JSON 并把 `model` 改写为请求的公开模型 id（非 JSON 原样返回） | 即使 content-type 不是 JSON 也尝试解析；201/202 同样处理；正文（JSON content 或纯文本）识别到 `Note from Freepi:` 时改为 `403 api_key_required` JSON 错误（含 `hint`、`error.hint`、`upstream_message` 脱敏原文、`x-freepi-error-kind: api_key_required`），不返回 `choices`；命中后该账号冷却 1 分钟 |
 | `401` | 原样透传；有登录失效证据时加 `X-Magpie-Sign-In: expired` | 裸 401 不写头 |
-| `402` | 原样透传并加 `X-Magpie-Sign-In: kept`；JSON 错误体追加 `hint` | 保留额度耗尽正文；触发 5 分钟账号冷却 |
-| `403 / 404 / 409 / 426 / 429 / 5xx` | 原样透传；JSON 错误体追加 `hint`（`error.hint` 同步），加 `x-freepi-error-kind` | 保留上游状态、`code`/`message`、`Retry-After`；403/429 触发账号短冷却（模型级 403 除外） |
+| `402` | 原样透传并加 `X-Magpie-Sign-In: kept`；JSON 错误体追加 `hint` | 保留额度耗尽正文；触发账号冷却：取 `/me` 的 `refill_at` 剩余时长，未知或已过期回落 5 分钟 |
+| `403 / 404 / 409 / 426 / 429 / 5xx` | 原样透传；JSON 错误体追加 `hint`（`error.hint` 同步），加 `x-freepi-error-kind` | 保留上游状态、`code`/`message`、`Retry-After`；403/429 触发账号短冷却（模型级 403 除外）。例外：`409 concurrent_session` 先每账号 60 秒最多一次 `/session/reset` 再重试一次；`403 ads_required` 在广告保活开启时补看一次广告后重试一次，仍失败才透传 |
 | `5xx` | 原样透传 | 不改写成 503 |
 | `400`（上游参数错） | 原样透传 | 保留厂商 message |
 | 账号冷却中 | `429 account_cooldown` + `Retry-After` | 不发上游 |
 | 网络错误 | `503 upstream_unavailable` | 可重试（600ms + 0–300ms 抖动，一次） |
+| `409 concurrent_session` | 先 `POST /session/reset`（每账号 60 秒最多一次）再重试一次；仍失败透传 | 等待取 `Retry-After` / `retry_after_seconds` / `clears_at`，缺省重试延迟，封顶 30 秒 |
+| `403 ads_required` | 广告保活开启时补看一次广告后重试一次；仍失败或补看失败透传 403 | 每请求一次上限；关闭广告保活不补刷 |
 | `TimeoutError` | `504 upstream_timeout` | 可重试；消息单前缀「等待 free-pi 超时：…」 |
 | 客户端中止 | `499 client_canceled` | 不重试 |
 

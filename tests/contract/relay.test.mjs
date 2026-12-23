@@ -2,6 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 
 import { createRelay } from "../../src/relay.mjs"
+import { createPacingGate } from "../../src/pacing.mjs"
 import { MODEL_DEFS } from "../../src/provider.mjs"
 import { json, sse } from "../fixtures/helpers.mjs"
 
@@ -48,7 +49,7 @@ function adsStub() {
   }
 }
 
-function relayFor(client, ads = adsStub()) {
+function relayFor(client, ads = adsStub(), extra = {}) {
   return {
     ads,
     fetch: createRelay({
@@ -56,6 +57,7 @@ function relayFor(client, ads = adsStub()) {
       client,
       adKeeper: ads,
       sleepImpl: async () => {},
+      ...extra,
     }),
   }
 }
@@ -92,15 +94,86 @@ test("成功的流式响应经 SSE 安全网：内容保留并补齐缺失的 [D
   assert.equal(JSON.parse(client.chatCalls[0].bodyText).model, "deepseek-v4.1-flash")
 })
 
-test("409 concurrent_session：原样透传，不调用 /session/reset 也不重试", async () => {
-  const client = clientFrom([json({ code: "concurrent_session", message: "another session is active" }, 409)])
-  const { fetch: relay } = relayFor(client)
+test("409 concurrent_session：调用一次 /session/reset 后按等待重试成功", async () => {
+  const sleeps = []
+  const client = clientFrom([
+    json({ code: "concurrent_session", message: "another session is active" }, 409, { "retry-after": "7" }),
+    json({ model: "particle", choices: [] }),
+  ])
+  const { fetch: relay } = relayFor(client, adsStub(), {
+    sleepImpl: async (ms) => sleeps.push(ms),
+    pacing: createPacingGate({ minIntervalMs: 0, jitterMs: 0, sleep: async () => {} }),
+  })
 
   const response = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
-  assert.equal(response.status, 409)
-  assert.equal((await response.json()).code, "concurrent_session")
-  assert.equal(client.resetCalls.length, 0)
-  assert.equal(client.chatCalls.length, 1)
+  assert.equal(response.status, 200)
+  assert.deepEqual(client.resetCalls, [{ token: "tok" }])
+  assert.equal(client.chatCalls.length, 2)
+  assert.deepEqual(sleeps, [7_000], "retry waits for the advertised Retry-After")
+})
+
+test("409 concurrent_session：重试后再次 409 不再 reset；非该码不 reset", async () => {
+  const client = clientFrom([
+    json({ code: "concurrent_session" }, 409),
+    json({ code: "concurrent_session" }, 409),
+    json({ code: "concurrent_session" }, 409),
+  ])
+  const { fetch: relay } = relayFor(client)
+
+  const first = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(first.status, 409)
+  assert.equal((await first.json()).code, "concurrent_session")
+  assert.equal(client.resetCalls.length, 1)
+  assert.equal(client.chatCalls.length, 2)
+
+  const second = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(second.status, 409)
+  assert.equal(client.resetCalls.length, 1, "same account is not reset again inside the interval")
+  assert.equal(client.chatCalls.length, 3)
+
+  const otherClient = clientFrom([json({ code: "already_used", message: "conflict" }, 409)])
+  const other = await relayFor(otherClient).fetch(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(other.status, 409)
+  assert.equal(otherClient.resetCalls.length, 0)
+  assert.equal(otherClient.chatCalls.length, 1)
+})
+
+test("409 concurrent_session：reset 间隔过后同账号可再 reset 一次；无 Retry-After 用默认重试延迟", async () => {
+  let clock = 1_000_000
+  const sleeps = []
+  const client = clientFrom([
+    json({ code: "concurrent_session" }, 409),
+    json({ code: "concurrent_session" }, 409),
+    json({ code: "concurrent_session" }, 409),
+    json({ code: "concurrent_session" }, 409),
+    json({ model: "particle", choices: [] }),
+  ])
+  const relay = createRelay({
+    getAuth: async () => ({ access: "tok", uid: "uuid-1" }),
+    client,
+    adKeeper: adsStub(),
+    sleepImpl: async (ms) => sleeps.push(ms),
+    pacing: createPacingGate({ minIntervalMs: 0, jitterMs: 0, sleep: async () => {} }),
+    random: () => 0,
+    now: () => clock,
+  })
+
+  const first = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(first.status, 409)
+  assert.equal(client.resetCalls.length, 1)
+  assert.equal(client.chatCalls.length, 2)
+  assert.deepEqual(sleeps, [600], "missing Retry-After falls back to the retry delay")
+
+  const within = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(within.status, 409)
+  assert.equal(client.resetCalls.length, 1)
+  assert.equal(client.chatCalls.length, 3)
+
+  clock += 61_000
+  const later = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(later.status, 200)
+  assert.equal(client.resetCalls.length, 2)
+  assert.equal(client.chatCalls.length, 5)
 })
 
 test("429 concurrent：原样透传状态、正文与 Retry-After，不本地重试", async () => {
@@ -139,16 +212,53 @@ test("429 ads_required 原样透传，不补刷广告也不重试", async () => 
   assert.equal(client.chatCalls.length, 1)
 })
 
-test("403 ads_required 原样透传，不改 429 也不补刷广告", async () => {
-  const client = clientFrom([json({ code: "ads_required" }, 403)])
+test("403 ads_required：补看一次广告后重试成功；同一请求再次 403 ads_required 不再补刷", async () => {
+  const client = clientFrom([
+    json({ code: "ads_required" }, 403),
+    json({ model: "particle", choices: [] }),
+    json({ code: "ads_required" }, 403),
+    json({ code: "ads_required" }, 403),
+  ])
   const ads = adsStub()
   const { fetch: relay } = relayFor(client, ads)
 
-  const response = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
-  assert.equal(response.status, 403)
-  assert.equal((await response.json()).code, "ads_required")
-  assert.equal(ads.state.forced, 0)
-  assert.equal(client.chatCalls.length, 1)
+  const first = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(first.status, 200)
+  assert.equal(ads.state.forced, 1)
+  assert.equal(client.chatCalls.length, 2)
+
+  const second = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(second.status, 403)
+  const body = await second.json()
+  assert.equal(body.code, "ads_required")
+  assert.equal(body.hint.includes("广告保活"), true)
+  assert.equal(ads.state.forced, 2, "每请求一次上限，新请求可再补刷一次")
+  assert.equal(client.chatCalls.length, 4)
+})
+
+test("403 ads_required：补看失败时返回原 403 与 hint，不无限重试；关闭广告保活不补刷", async () => {
+  const failingAds = {
+    ...adsStub(),
+    async force() {
+      return { ok: false, error: "next banner: HTTP 500" }
+    },
+  }
+  const failedClient = clientFrom([json({ code: "ads_required" }, 403)])
+  const failedRes = await relayFor(failedClient, failingAds).fetch(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(failedRes.status, 403)
+  assert.equal(failedRes.headers.get("x-freepi-error-kind"), "ads_required")
+  assert.equal((await failedRes.json()).code, "ads_required")
+  assert.equal(failedClient.chatCalls.length, 1)
+
+  const disabledAds = { ...adsStub(), state: { turns: 0, forced: 0, turnId: "turn-test" } }
+  const disabledClient = clientFrom([json({ code: "ads_required" }, 403)])
+  const disabledRes = await relayFor(disabledClient, disabledAds, { adsEnabled: () => false }).fetch(
+    CHAT_URL,
+    chatInit({ model: "particle", messages: [] }),
+  )
+  assert.equal(disabledRes.status, 403)
+  assert.equal(disabledAds.state.forced, 0)
+  assert.equal(disabledClient.chatCalls.length, 1)
 })
 
 test("401 有登录失效证据：保留上游正文并加 expired 标记头", async () => {

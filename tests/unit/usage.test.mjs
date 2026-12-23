@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { buildUsage, toIso } from "../../src/usage.mjs"
+import { buildUsage, createUsageReader, toIso } from "../../src/usage.mjs"
 
 const ME = {
   user_id: "uuid-1234",
@@ -96,4 +96,35 @@ test("refill_at 解析不了就不写 resetsAt，绝不把原样字符串塞进�
 test("钱包窗口也带 resetsAt", () => {
   const wallet = buildUsage({ me: { remaining_credits_today: 5, refill_at: "2026-11-13T00:00:00.000Z" } })
   assert.equal(wallet.windows[0].resetsAt, "2026-11-13T00:00:00.000Z")
+})
+
+test("createUsageReader.refillAt returns cached /me refill_at without making a network call", async () => {
+  let calls = 0
+  let clock = 0
+  const client = {
+    async me() {
+      calls += 1
+      return {
+        status: 200,
+        data: { handle: "999AAAXXX", allowance_credits: 100, remaining_credits_today: 0, refill_at: "2026-12-24T00:00:00.000Z" },
+      }
+    },
+  }
+  const reader = createUsageReader({ client, ttlMs: 60_000, now: () => clock })
+  const auth = { access: "tok-usage-refill" }
+
+  assert.equal(reader.refillAt(auth), "", "before /me is loaded, no refill_at")
+  assert.equal(calls, 0, "refillAt never fetches")
+
+  await reader.read(auth)
+  assert.equal(calls, 1)
+  assert.equal(reader.refillAt(auth), "2026-12-24T00:00:00.000Z")
+  assert.equal(reader.refillAt(auth), "2026-12-24T00:00:00.000Z")
+  assert.equal(calls, 1, "cached value is reused")
+  assert.equal(reader.refillAt({ access: "other" }), "")
+  assert.equal(reader.refillAt(undefined), "")
+
+  // After the cache TTL, refillAt drops back to "" rather than trusting a stale value.
+  clock = 60_001
+  assert.equal(reader.refillAt(auth), "")
 })

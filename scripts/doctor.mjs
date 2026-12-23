@@ -5,7 +5,7 @@
 import fs from "node:fs"
 import { normalizeToken } from "../src/auth.mjs"
 import { createClient } from "../src/client.mjs"
-import { CLIENT_VERSION, MODEL_DEFS } from "../src/provider.mjs"
+import { CLIENT_VERSION, MODEL_DEFS, adoptClientVersion } from "../src/provider.mjs"
 import { checkClientVersion } from "../src/catalog.mjs"
 import { redactText } from "../src/redact.mjs"
 import { PLUGIN_OPTIONS, optionDefault } from "../src/options.mjs"
@@ -109,7 +109,9 @@ try {
 try {
   const live = await client.clientVersion(token)
   if (live.status === 200 && live.data) {
-    const status = checkClientVersion(live.data)
+    const adopted = adoptClientVersion(live.data.latest)
+    const status = checkClientVersion(live.data, adopted)
+    result.version.clientVersion = adopted
     result.version.min = status.min
     result.version.latest = status.latest
     result.version.lagging = status.lagging

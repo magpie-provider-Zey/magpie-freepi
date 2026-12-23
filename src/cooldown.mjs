@@ -7,6 +7,7 @@ export const DEFAULT_COOLDOWN_429_MS = 60_000
 export const DEFAULT_COOLDOWN_API_KEY_MS = 60_000
 export const MAX_COOLDOWN_MS = 30 * 60_000
 export const MIN_COOLDOWN_MS = 1_000
+export const DEFAULT_SESSION_RESET_INTERVAL_MS = 60_000
 
 // 403 codes that only affect one model or one ad/consent step; do not cool the whole account.
 const NO_ACCOUNT_COOLDOWN_403 = /^(?:model_requires_credits|premium_allowance|reward_required|ads_required|consent_required)$/i
@@ -22,6 +23,22 @@ export function retryAfterMsOf(headers, now = () => Date.now()) {
   const at = Date.parse(text)
   if (!Number.isFinite(at)) return 0
   return Math.max(0, at - now())
+}
+
+// Milliseconds until /me refill_at; 0 when missing, unparseable, or already past.
+export function refillRemainingMs(refillAt, now = () => Date.now()) {
+  if (refillAt === null || refillAt === undefined || refillAt === "") return 0
+  let at
+  if (typeof refillAt === "number" && Number.isFinite(refillAt)) {
+    at = refillAt < 1e12 ? refillAt * 1000 : refillAt
+  } else if (refillAt instanceof Date) {
+    at = refillAt.getTime()
+  } else {
+    at = Date.parse(String(refillAt))
+  }
+  if (!Number.isFinite(at)) return 0
+  const left = at - now()
+  return left > 0 ? left : 0
 }
 
 export function createCooldownGate({
@@ -53,10 +70,14 @@ export function createCooldownGate({
   }
 
   /** Record a non-2xx upstream response; returns the remaining cooldown in ms (0 when not cooled). */
-  function noteFailure(key, status, headers, { code = "" } = {}) {
+  function noteFailure(key, status, headers, { code = "", refillAt = "" } = {}) {
     if (!key) return 0
     const reason = String(code ?? "").trim()
-    if (status === 402) return apply(key, cooldown402Ms)
+    if (status === 402) {
+      // 402 = daily allowance spent: cool until /me refill_at when known, else the 5 minute default.
+      const hinted = refillRemainingMs(refillAt, now)
+      return apply(key, hinted > 0 ? hinted : cooldown402Ms)
+    }
     if (status === 403) {
       if (reason.toLowerCase() === "api_key_required") return apply(key, cooldownApiKeyMs)
       if (NO_ACCOUNT_COOLDOWN_403.test(reason)) return 0
@@ -78,4 +99,24 @@ export function createCooldownGate({
   }
 
   return { remaining, noteFailure, noteSuccess, reset }
+}
+
+/** Per-account cap on automatic POST /session/reset (at most once per interval). */
+export function createSessionResetLimiter({ now = () => Date.now(), intervalMs = DEFAULT_SESSION_RESET_INTERVAL_MS } = {}) {
+  const lastByKey = new Map()
+
+  function take(key) {
+    if (!key) return false
+    const at = now()
+    const last = lastByKey.get(key)
+    if (last !== undefined && at - last < intervalMs) return false
+    lastByKey.set(key, at)
+    return true
+  }
+
+  function reset() {
+    lastByKey.clear()
+  }
+
+  return { take, reset }
 }

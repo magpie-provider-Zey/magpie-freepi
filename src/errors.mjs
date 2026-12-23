@@ -1,4 +1,4 @@
-import { CLIENT_VERSION } from "./provider.mjs"
+import { activeClientVersion } from "./provider.mjs"
 import { redactText } from "./redact.mjs"
 import { extractFreepiNote } from "./freepi-note.mjs"
 
@@ -31,8 +31,10 @@ export const HINT_TEXTS = Object.freeze({
     "这段对话由另一个 free-pi 账号开启，上游禁止换账号续聊：请回到原账号继续，或新开一段对话；一个账号只给一个人用，不要在同一路由分组里混用多个 free-pi 账号。",
   forbidden: "上游拒绝（403）：可能触发风控、内容过滤或账号受限；稍后再试，不要并发重试。",
   model_unavailable: "模型或接口不存在：请刷新模型列表后重新选择；若目录仍列出该模型，可能上游已下线。",
-  concurrent_session: "同一账号已有会话冲突：宿主可换账号或稍后重试（插件不会自动 reset）。",
-  upgrade_required: `客户端版本过旧：当前插件发送 x-client-version ${CLIENT_VERSION}。请更新插件（src/provider.mjs 的 CLIENT_VERSION）后重试。`,
+  concurrent_session: "同一账号已有会话冲突：409 时插件已尝试释放一次会话并重试；仍失败或 429 时由宿主换账号或稍后重试。",
+  get upgrade_required() {
+    return `客户端版本过旧：当前插件发送 x-client-version ${activeClientVersion()}。请更新插件（src/provider.mjs 的 CLIENT_VERSION）后重试。`
+  },
   rate_limited: "上游限流或账号被占用：按 Retry-After 等待，或换账号重试。",
   upstream_error: "上游服务异常（5xx）：可稍后重试或换账号；插件不做本地重试。",
   bad_request: "上游拒绝了请求参数（400/422）：检查请求体与模型参数。",

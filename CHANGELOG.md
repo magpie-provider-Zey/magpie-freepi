@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.18 本地打磨 r14 — 2026-12-24（未发布）
+
+五项小改进：并发会话自动释放、`x-client-version` 跟随 latest、请求体字段保守归一、402 用 `refill_at` 冷却、403 `ads_required` 补看广告重试。
+
+- `src/client.mjs`：重新加入 `sessionReset(token)`（只带 `Authorization` 的 `POST /session/reset`，5 秒超时）；APP 头改为每次请求读取 `activeClientVersion()`。
+- `src/provider.mjs`：新增 `MAX_CLIENT_VERSION = "0.6.99"`、`compareClientVersions`、`usableClientVersion`、`activeClientVersion`、`adoptClientVersion`、`resetClientVersion`；latest 须为同 `0.6` 系列三段版本号、不低于静态 `CLIENT_VERSION` 且不超过上限，单调只升不降，否则回落 0.6.36。
+- `src/catalog.mjs`：`noteVersion` 把 `latest` 经 `adoptClientVersion` 校准为 `x-client-version`；`versionStatus` 记录生效值 `current` 与 `staticCurrent`；取不到/超上限/失败时保留静态值并继续按落后告警。
+- `src/relay.mjs`：`409 concurrent_session` 每账号 60 秒间隔内最多一次 `POST /session/reset`，按 `Retry-After`/`retry_after_seconds`/`clears_at` 等待（缺省重试延迟，封顶 30 秒）后重试一次；`403 ads_required` 在广告保活开启时调用 `adKeeper.force` 补看一次广告，成功才重试一次（每请求一次上限）；请求体新增保守归一（无 `system` 消息时 `developer`→`system`，缺 `max_tokens` 时 `max_completion_tokens`→`max_tokens`，未知字段不动）；402 冷却传入 `usageReader.refillAt(auth)`。
+- `src/cooldown.mjs`：新增 `refillRemainingMs`、`createSessionResetLimiter`；402 取 `refillAt` 剩余时长（受 `maxCooldownMs` 约束，已过期回落 `cooldown402Ms`），429 仍按 `Retry-After`。
+- `src/usage.mjs`：`createUsageReader` 新增同步 `refillAt(auth)`，只读缓存、过期返回空、不发网络。
+- `src/errors.mjs`：`concurrent_session` 文案改为说明已尝试释放并重试一次；`upgrade_required` 改为 getter，读当前 `activeClientVersion()`。
+- `index.mjs`：插件实例共享一个 `createSessionResetLimiter()` 并传给 relay，多个 loader 实例共享每账号 60 秒 reset 上限。
+- `scripts/probe-live.mjs`、`scripts/doctor.mjs`：版本头/版本体检改用校准后的值。
+- 测试：`tests/contract/relay.test.mjs`（409 reset 重试/限频/非该码不 reset、403 ads_required 补看成功/失败/关闭保活）、`tests/contract/relay-resilience.test.mjs`（请求体归一、402 refill_at 与回落）、`tests/unit/client.test.mjs`（sessionReset 头、版本头跟随 latest 与回落）、`tests/unit/cooldown.test.mjs`（refill_at 三态与 429 不受影响、reset limiter）、`tests/unit/usage.test.mjs`（refillAt 只读缓存）、`tests/unit/catalog.test.mjs`（latest 采用/超上限/缺失/失败回落、usable/adopt 单调）；`node --test` 218/218 通过；`node scripts/check.mjs` 通过。
+- 文档：`README.md`、`AGENTS.md`、`ERROR-CODES.md`、`docs/protocol.md` 同步新行为与例外；未改静态 `CLIENT_VERSION`、未改 `package.json` 版本。
+- 未验证：未发真实上游 409/403 ads_required/402 请求；真实 `/session/reset` 与 `ads_required` 补看流程、最新上游的 latest 数值只按 free-pi-cli 源码与离线 mock 覆盖；未部署到本机 magpie 安装目录。
+
 ## 0.1.18 本地打磨 r13 — 2026-12-23（未发布）
 
 修复 GitHub 设备码登录轮询在真实 `/auth/token` 待授权返回 HTTP 200 `{status:"pending"}` 时提前失败的问题（issue #1）：

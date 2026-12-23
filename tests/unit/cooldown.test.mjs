@@ -6,8 +6,11 @@ import {
   DEFAULT_COOLDOWN_403_MS,
   DEFAULT_COOLDOWN_429_MS,
   DEFAULT_COOLDOWN_API_KEY_MS,
+  DEFAULT_SESSION_RESET_INTERVAL_MS,
   MAX_COOLDOWN_MS,
   createCooldownGate,
+  createSessionResetLimiter,
+  refillRemainingMs,
   retryAfterMsOf,
 } from "../../src/cooldown.mjs"
 
@@ -81,4 +84,55 @@ test("other statuses and missing key never cool", () => {
   assert.equal(gate.noteFailure("x", 404, headersOf({})), 0)
   assert.equal(gate.noteFailure("", 402, headersOf({})), 0)
   assert.equal(gate.remaining(""), 0)
+})
+
+test("402 cooling uses refill_at when known, falls back to 5 minutes when unknown, clamp to maxCooldownMs", () => {
+  const base = Date.parse("2026-12-23T12:00:00Z")
+  let clock = base
+  const gate = createCooldownGate({ now: () => clock })
+  const in2min = new Date(base + 2 * 60_000).toISOString()
+  assert.equal(gate.noteFailure("known", 402, headersOf({}), { refillAt: in2min }), 2 * 60_000)
+  assert.equal(gate.remaining("known"), 2 * 60_000)
+
+  assert.equal(gate.noteFailure("unknown", 402, headersOf({})), DEFAULT_COOLDOWN_402_MS)
+  assert.equal(gate.remaining("unknown"), DEFAULT_COOLDOWN_402_MS)
+  assert.equal(gate.noteFailure("bad", 402, headersOf({}), { refillAt: "not a date" }), DEFAULT_COOLDOWN_402_MS)
+  assert.equal(gate.noteFailure("empty", 402, headersOf({}), { refillAt: "" }), DEFAULT_COOLDOWN_402_MS)
+
+  // Expired refill_at (already past) falls back to the default, not MIN_COOLDOWN_MS.
+  const past = new Date(base - 60_000).toISOString()
+  assert.equal(refillRemainingMs(past, () => clock), 0)
+  assert.equal(gate.noteFailure("expired", 402, headersOf({}), { refillAt: past }), DEFAULT_COOLDOWN_402_MS)
+  assert.equal(gate.remaining("expired"), DEFAULT_COOLDOWN_402_MS)
+
+  // refill_at beyond maxCooldownMs is clamped to the ceiling.
+  const far = new Date(base + 3 * 60 * 60_000).toISOString()
+  assert.equal(gate.noteFailure("far", 402, headersOf({}), { refillAt: far }), MAX_COOLDOWN_MS)
+  assert.equal(gate.remaining("far"), MAX_COOLDOWN_MS)
+
+  // refill_at sooner than MIN_COOLDOWN_MS is lifted to the floor.
+  const soon = new Date(base + 200).toISOString()
+  assert.equal(refillRemainingMs(soon, () => clock), 200)
+  assert.equal(gate.noteFailure("soon", 402, headersOf({}), { refillAt: soon }), 1_000)
+
+  // Numeric epoch (seconds and milliseconds) also parses.
+  assert.equal(refillRemainingMs(Math.floor((base + 90_000) / 1000), () => clock), 90_000)
+  assert.equal(refillRemainingMs(base + 90_000, () => clock), 90_000)
+
+  // 429 stays rate-limit short cooling: no refill_at used.
+  assert.equal(gate.noteFailure("rl", 429, headersOf({ "retry-after": "5" }), { refillAt: far }), 5_000)
+})
+
+test("createSessionResetLimiter allows one reset per account per interval", () => {
+  let clock = 100_000
+  const limiter = createSessionResetLimiter({ now: () => clock })
+  assert.equal(DEFAULT_SESSION_RESET_INTERVAL_MS, 60_000)
+  assert.equal(limiter.take(""), false)
+  assert.equal(limiter.take("a"), true)
+  assert.equal(limiter.take("a"), false, "second reset inside the interval is refused")
+  assert.equal(limiter.take("b"), true, "other accounts are independent")
+  clock += 60_000
+  assert.equal(limiter.take("a"), true, "allowed again after the interval")
+  limiter.reset()
+  assert.equal(limiter.take("a"), true)
 })

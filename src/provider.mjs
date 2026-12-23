@@ -17,6 +17,60 @@ export const SDK = "@ai-sdk/openai-compatible"
 
 // 上游 2026-12-16（0.1.11）仍写 0.6.23，服务端最低 0.6.28；按 npm 上 free-pi-cli 最新版发 x-client-version（本地补丁，见 plugin-patches/magpie-freepi）。
 export const CLIENT_VERSION = "0.6.36"
+// /client-version latest 只在同 0.6 系列且不超过该上限时用于 x-client-version；超出或获取失败回落静态 CLIENT_VERSION。
+export const MAX_CLIENT_VERSION = "0.6.99"
+
+function versionNumbers(value) {
+  const raw = String(value ?? "").trim()
+  if (!/^\d+(?:\.\d+)*$/u.test(raw)) return null
+  return raw.split(".").map((part) => Number(part))
+}
+
+export function compareClientVersions(left, right) {
+  const a = versionNumbers(left)
+  const b = versionNumbers(right)
+  if (!a || !b) return null
+  const length = Math.max(a.length, b.length)
+  for (let i = 0; i < length; i += 1) {
+    const x = a[i] ?? 0
+    const y = b[i] ?? 0
+    if (x !== y) return x < y ? -1 : 1
+  }
+  return 0
+}
+
+let currentClientVersion = CLIENT_VERSION
+
+/** Return latest when it is a valid 0.6.x version within [CLIENT_VERSION, MAX_CLIENT_VERSION]; otherwise "". */
+export function usableClientVersion(value) {
+  const raw = String(value ?? "").trim()
+  if (!versionNumbers(raw) || raw.split(".").length !== 3) return ""
+  const series = CLIENT_VERSION.split(".").slice(0, 2).join(".")
+  if (!raw.startsWith(`${series}.`)) return ""
+  const floor = compareClientVersions(raw, CLIENT_VERSION)
+  const ceiling = compareClientVersions(raw, MAX_CLIENT_VERSION)
+  if (floor === null || floor < 0) return ""
+  if (ceiling === null || ceiling > 0) return ""
+  return raw
+}
+
+/** Current x-client-version value: adopted /client-version latest, or the static fallback. */
+export function activeClientVersion() {
+  return currentClientVersion
+}
+
+/** Adopt a /client-version latest value when usable and newer than the current one; never moves backwards. */
+export function adoptClientVersion(latest) {
+  const next = usableClientVersion(latest)
+  if (next && compareClientVersions(next, currentClientVersion) > 0) currentClientVersion = next
+  return currentClientVersion
+}
+
+/** Test-only: return to the static CLIENT_VERSION fallback. */
+export function resetClientVersion() {
+  currentClientVersion = CLIENT_VERSION
+  return currentClientVersion
+}
 
 export const ME_TTL_MS = 60_000
 // Non-stream chat still uses this single total timeout.
