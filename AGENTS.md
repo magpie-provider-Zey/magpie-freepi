@@ -111,7 +111,8 @@ FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（�
 - 2026-11-22 目录：28 个可用模型，新增 Gemini 4 Carbon/Hydrogen/Neon、GPT-6.2 Astra、
   GPT-OSS 20B、Inkling 2 Mini、Ling 3.0/3.1 Flash、Qwen 3.7 Flash、Solar Mini 4；
   静态兜底与实时目录同步更新。
-- 每个对话请求还会带 `x-turn-id`（turn UUID）；广告 `/ads/next` 带
+- 每个对话请求还会带 `x-turn-id`（turn UUID）。`x-session-id` 为每进程每账号随机 uuidv7（对话与广告共用），
+  不能用按账号固定的 `magpie-<uid>` 值（上游会回 426 unofficial client）。广告 `/ads/next` 带
   `x-turn-id` + `x-client-os/arch/timezone/locale`，`/ads/impression` 带 `x-session-id`。
 - Gravity 广告：先 GET `imp_url`（只允许 `https://*.trygravity.ai|com`），
   成功发起后 `/ads/impression` 才带 `imp_fired: true`；其它来源省略该字段。

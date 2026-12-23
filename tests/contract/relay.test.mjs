@@ -28,7 +28,7 @@ function clientFrom(sequence) {
 }
 
 function adsStub() {
-  const state = { turns: 0, forced: 0, turnId: "" }
+  const state = { turns: 0, forced: 0, turnId: "", session: "magpie-test", rotated: 0 }
   return {
     state,
     async noteUserTurn() {
@@ -44,7 +44,12 @@ function adsStub() {
       return { ok: true }
     },
     sessionFor() {
-      return "magpie-test"
+      return state.session
+    },
+    rotateSession() {
+      state.rotated += 1
+      state.session = `session-new-${state.rotated}`
+      return state.session
     },
   }
 }
@@ -319,6 +324,51 @@ test("426 / upgrade_required 原样透传 426，保留 Retry-After 与上游正�
   const body = await response.json()
   assert.equal(body.code, "upgrade_required")
   assert.equal(body.message, "your free-pi-cli is out of date")
+})
+
+test("426 unofficial client：换新会话 id 重试一次，成功后返回 200", async () => {
+  const client = clientFrom([
+    json({ code: "upgrade_required", message: "You are using an unofficial Freepi client, which is not supported." }, 426),
+    sse('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'),
+  ])
+  const ads = adsStub()
+  const { fetch: relay } = relayFor(client, ads)
+
+  const response = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(response.status, 200)
+  assert.equal(client.chatCalls.length, 2)
+  assert.equal(ads.state.rotated, 1)
+  assert.equal(client.chatCalls[0].headers["x-session-id"], "magpie-test")
+  assert.equal(client.chatCalls[1].headers["x-session-id"], "session-new-1")
+})
+
+test("426 unofficial client：新会话 id 仍被拒时原样透传 426，不循环重试", async () => {
+  const rejection = () => json({ code: "upgrade_required", message: "You are using an unofficial Freepi client, which is not supported." }, 426)
+  const client = clientFrom([rejection, rejection])
+  const ads = adsStub()
+  const { fetch: relay } = relayFor(client, ads)
+
+  const response = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(response.status, 426)
+  assert.equal(client.chatCalls.length, 2)
+  assert.equal(ads.state.rotated, 1)
+  const body = await response.json()
+  assert.equal(response.headers.get("x-freepi-error-kind"), "unofficial_client")
+  assert.match(body.hint, /会话 id/u)
+  const ids = client.chatCalls.map((call) => call.headers["x-session-id"])
+  assert.notEqual(ids[0], ids[1], "重试用的是新会话 id")
+})
+
+test("426 版本门槛（非 unofficial）不换会话 id、不重试", async () => {
+  const client = clientFrom([
+    json({ code: "upgrade_required", message: "your free-pi-cli is below the required minimum (0.6.28)" }, 426),
+  ])
+  const { fetch: relay } = relayFor(client)
+
+  const response = await relay(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(response.status, 426)
+  assert.equal(client.chatCalls.length, 1)
+  assert.equal(response.headers.get("x-freepi-error-kind"), "upgrade_required")
 })
 
 test("403 premium_allowance / reward_required 原样透传 403", async () => {

@@ -179,7 +179,21 @@ test("每个账号用自己的会话名", async () => {
   await settle(keeper, AUTH_B)
   const sessions = new Set(calls.map((call) => call[2]))
   assert.equal(sessions.size, 2)
-  for (const session of sessions) assert.match(session, /^magpie-[0-9a-f]{12}$/u)
+  for (const session of sessions) assert.match(session, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
+})
+
+test("rotateSession 给账号换新会话 id，广告与 sessionFor 随即使用新值", async () => {
+  const { keeper, calls } = setup()
+  await keeper.noteUserTurn(AUTH_A)
+  await settle(keeper, AUTH_A)
+  const before = keeper.sessionFor(AUTH_A)
+  const next = keeper.rotateSession(AUTH_A)
+  assert.notEqual(next, before)
+  assert.equal(keeper.sessionFor(AUTH_A), next)
+
+  await keeper.noteUserTurn(AUTH_A)
+  await settle(keeper, AUTH_A)
+  assert.equal(calls.at(-1)[2], next)
 })
 
 test("fireGravityImpression 只认 gravity + trygravity 的 https 地址", async () => {

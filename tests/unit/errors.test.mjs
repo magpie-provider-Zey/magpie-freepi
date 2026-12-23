@@ -35,6 +35,13 @@ test("classifyUpstream: 403 variants, 404, 426/upgrade, 429, 5xx, 400, 402, 401"
   const upgrade = classifyUpstream(426, { code: "upgrade_required" }, "")
   assert.equal(upgrade.kind, "upgrade_required")
   assert.ok(upgrade.hint.includes(CLIENT_VERSION))
+  const unofficial = classifyUpstream(426, {
+    code: "upgrade_required",
+    message: "You are using an unofficial Freepi client, which is not supported.",
+  }, "")
+  assert.equal(unofficial.kind, "unofficial_client")
+  assert.match(unofficial.hint, /会话 id/u)
+  assert.equal(HINT_TEXTS.unofficial_client.includes(CLIENT_VERSION), false, "不把 unofficial 当成版本过旧")
   const upgrade503 = classifyUpstream(503, { code: "upgrade_required", message: "your free-pi-cli 0.6.23 is below the required minimum (0.6.28)" }, "")
   assert.equal(upgrade503.kind, "upgrade_required")
   assert.match(upgrade503.hint, /版本/u)

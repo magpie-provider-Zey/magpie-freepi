@@ -6,7 +6,10 @@ import {
   expiresAt,
   handleOf,
   jwtPayload,
+  newSessionId,
   normalizeToken,
+  resetSessionIds,
+  rotateSessionId,
   sessionIdOf,
   startDeviceFlow,
   tokenOf,
@@ -45,11 +48,32 @@ test("handleOf 只取 handle；UUID 不会混进 accountId", () => {
   assert.equal(handleOf({ user_id: "225b3da0-718e-4c8b-8c6f-7bb276db403b" }), "")
 })
 
-test("sessionIdOf 稳定且不含 token 原文", () => {
-  const a = sessionIdOf({ access: TOKEN })
-  assert.equal(a, sessionIdOf({ access: TOKEN }))
-  assert.equal(a, "magpie-225b3da0718e")
-  assert.ok(!a.includes(TOKEN))
+test("sessionIdOf 每个进程给账号一个随机 uuid 会话 id、同一账号复用、不暴露 uid", () => {
+  resetSessionIds()
+  try {
+    const a = sessionIdOf({ access: TOKEN })
+    assert.match(a, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
+    assert.equal(a, sessionIdOf({ access: TOKEN }))
+    assert.ok(!a.startsWith("magpie-"))
+    assert.ok(!a.includes("225b3da0718e"))
+    assert.ok(!a.includes(TOKEN))
+    const other = sessionIdOf({ access: "another-token-value" })
+    assert.notEqual(other, a)
+
+    const rotated = rotateSessionId({ access: TOKEN })
+    assert.notEqual(rotated, a)
+    assert.equal(sessionIdOf({ access: TOKEN }), rotated)
+  } finally {
+    resetSessionIds()
+  }
+})
+
+test("newSessionId 是带当前毫秒时间戳的 uuidv7", () => {
+  const at = 1_800_000_000_000
+  const sid = newSessionId(at)
+  assert.match(sid, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
+  assert.equal(parseInt(sid.replace(/-/gu, "").slice(0, 12), 16), at)
+  assert.notEqual(newSessionId(at), newSessionId(at))
 })
 
 test("completeLogin 用 handle 当名字，UUID 只进 uid", async () => {

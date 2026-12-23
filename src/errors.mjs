@@ -35,6 +35,8 @@ export const HINT_TEXTS = Object.freeze({
   get upgrade_required() {
     return `客户端版本过旧：当前插件发送 x-client-version ${activeClientVersion()}。请更新插件（src/provider.mjs 的 CLIENT_VERSION）后重试。`
   },
+  unofficial_client:
+    "上游把当前会话 id 判成了非官方客户端（unofficial Freepi client）：插件已换新会话 id 重试一次；仍失败说明上游改了风控规则，请稍后再试或更新插件。",
   rate_limited: "上游限流或账号被占用：按 Retry-After 等待，或换账号重试。",
   upstream_error: "上游服务异常（5xx）：可稍后重试或换账号；插件不做本地重试。",
   bad_request: "上游拒绝了请求参数（400/422）：检查请求体与模型参数。",
@@ -142,6 +144,9 @@ export function classifyUpstream(status, data, text = "") {
 
   if (code === "ads_required") return { kind: "ads_required", hint: HINT_TEXTS.ads_required }
   if (code === "consent_required") return { kind: "consent_required", hint: HINT_TEXTS.consent_required }
+  if (/unofficial\s+(?:freepi|free-?pi)\s+client/iu.test(message)) {
+    return { kind: "unofficial_client", hint: HINT_TEXTS.unofficial_client }
+  }
   if (
     status === 426 ||
     code === "upgrade_required" ||

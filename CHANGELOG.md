@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.18 本地打磨 r15 — 2026-12-24（未发布）
+
+修复 `freepi/deepseek-v4.1-flash-1214` 经 3426 实发 426「You are using an unofficial Freepi client」：
+
+- 根因（真上游对照实测）：上游认得插件旧的固定 `x-session-id`（`magpie-<uid 前 12 位>`，账号固定值），对它一律回 426；官方 CLI 的 `x-session-id` 是每个会话新生成的 uuidv7。同一 token、同一组其它头，只换 `x-session-id` 为随机 uuid / 随机 hex / 改前缀或长度都返回 200；旧值连发 3 次全 426，换回旧值仍 426。与 `x-client-version` 无关（0.6.36 与 0.6.45 都用新会话 id 实测 200）。
+- `src/auth.mjs`：`sessionIdOf` 改为按 token 在进程内缓存一个随机生成的 uuidv7 形状会话 id（`newSessionId`：48 位毫秒时间戳 + version 7 + 随机），不再从 uid 拼 `magpie-…`；新增 `rotateSessionId` / `resetSessionIds`（测试用）。
+- `src/ads.mjs`：`createAdKeeper` 新增 `rotateSession(auth)`，换新 id 后账号记录里的 session 同步更新，对话与广告继续共用同一个。
+- `src/relay.mjs`：`x-session-id` 每次发送时从 `chatHeaders()` 取；`426` 且归类为 `unofficial_client` 时换新会话 id 重试一次（最多一次，不循环）；普通版本门槛 426 不重试。
+- `src/errors.mjs`：新增 `unofficial_client` 分类（匹配 `unofficial Freepi client` 文案）与中文 hint；不再把它显示成「客户端版本过旧」。
+- 测试：`tests/unit/auth.test.mjs`（uuidv7 形状、同 token 复用、不同 token 不同、rotate、无 uid 泄露）、`tests/unit/ads.test.mjs`（rotateSession 后广告用新 id）、`tests/unit/errors.test.mjs`（unofficial_client 分类）、`tests/contract/relay.test.mjs`（426 unofficial 换 id 重试成功 / 再拒透传 426 且只重试一次 / 版本门槛 426 不重试）、`tests/contract/mount.test.mjs`（x-session-id 为 uuid 形状）；`node --test` 223/223 通过；`node scripts/check.mjs` 通过。
+- 文档：`docs/protocol.md`、`AGENTS.md` 同步会话 id 规则与 426 例外；未改 `CLIENT_VERSION`、未改 `package.json` 版本。
+- 未验证：部署后 3426 实发结果见 STATE.md 记录。
+
 ## 0.1.18 本地打磨 r14 — 2026-12-24（未发布）
 
 五项小改进：并发会话自动释放、`x-client-version` 跟随 latest、请求体字段保守归一、402 用 `refill_at` 冷却、403 `ads_required` 补看广告重试。

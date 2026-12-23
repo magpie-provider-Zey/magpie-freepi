@@ -45,6 +45,9 @@ POST /v1/chat/completions  → OpenAI 兼容对话（流式/非流式）
   `x-client-arch` / `x-client-timezone` / `x-client-locale`；chat 的 provider 头
   由 relay 统一加：`x-session-id` / `x-client-version` / `x-ad-context: none` /
   `x-turn-id`；`/me`、`/auth`、`/session/reset` 只带必要的 authorization。
+- `x-session-id` 每个进程、每个账号随机生成一个 uuidv7 形状的会话 id（与官方 CLI 每次启动新 uuid 一致），
+  对话与广告共用同一个；不再使用按账号固定的 `magpie-<uid>` 值——实测上游对它回 426
+  「You are using an unofficial Freepi client」，换成随机 uuid 即 200。
 - 官方客户端版本：服务端当前要求最低 **0.6.28**；静态 `CLIENT_VERSION` 为 **0.6.36**（上游 0.1.11 原树写 0.6.23）。`/client-version` 返回 min/latest：latest 是同 `0.6.x` 三段版本号、不低于 `0.6.36`、不超过上限 `0.6.99` 时会被采用并用于 `x-client-version`（单调只升不降）；latest 缺失/非法/超上限或拉取失败时回落静态 0.6.36 并告警。
   升级时先改 `src/provider.mjs` 的 `CLIENT_VERSION`，再重新跑 `scripts/probe-live.mjs`。
 
@@ -154,7 +157,7 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
   - 不做整段缓冲，按行实时转换。
 - 非 2xx 状态码、正文与头（含 `Retry-After`）原样透传，不本地改写；仅在 JSON 错误体上追加中文
   `hint` 字段（同时加 ASCII 响应头 `x-freepi-error-kind`），不改上游 `code`/`message`。
-  例外（自动恢复）：`409 concurrent_session` 每账号 60 秒间隔内最多一次 `POST /session/reset`（失败忽略），再按 `Retry-After`/正文 `retry_after_seconds`/`clears_at` 等待（无则用默认重试延迟，封顶 30 秒）重试一次；重试仍 409 就原样透传。`403 ads_required` 在广告保活开启时调用一次 `force` 补看广告（`/ads/next` → `/ads/impression`），成功才重试一次，失败或关闭保活时原样透传 403。
+  例外（自动恢复）：`409 concurrent_session` 每账号 60 秒间隔内最多一次 `POST /session/reset`（失败忽略），再按 `Retry-After`/正文 `retry_after_seconds`/`clears_at` 等待（无则用默认重试延迟，封顶 30 秒）重试一次；重试仍 409 就原样透传。`426` 且正文为 `unofficial Freepi client`（`unofficial_client`）时换一个新会话 id 重试一次，仍 426 原样透传；版本门槛类 426 不重试。`403 ads_required` 在广告保活开启时调用一次 `force` 补看广告（`/ads/next` → `/ads/impression`），成功才重试一次，失败或关闭保活时原样透传 403。
 - 请求体字段保守归一：只在键缺失时把 `developer` 角色映射为 `system`（请求里没有 `system` 角色消息时）、`max_completion_tokens` 映射为 `max_tokens`；未知字段与已存在的键不动。
 - 401 仅在正文/业务码有登录失效证据时加 `X-Magpie-Sign-In: expired`；裸 401 不加头。
 - 402 加 `X-Magpie-Sign-In: kept`。

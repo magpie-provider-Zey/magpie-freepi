@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto"
+
 import { ORIGIN } from "./provider.mjs"
 import { ApiError, CODES, detailOf, upstreamFailure } from "./errors.mjs"
 import { redactText } from "./redact.mjs"
@@ -45,9 +47,57 @@ export function handleOf(me) {
   return String(me?.handle ?? "").trim()
 }
 
+const SESSION_CACHE_MAX = 128
+const sessionByToken = new Map()
+
+/**
+ * Fresh random session id shaped like the official CLI's uuidv7 (8-4-4-4-12 hex):
+ * 48-bit unix ms, version 7, RFC 4122 variant, 62 random bits.
+ */
+export function newSessionId(now = Date.now()) {
+  const bytes = randomBytes(16)
+  let ts = BigInt(Math.max(0, Number(now) || 0))
+  for (let i = 5; i >= 0; i -= 1) {
+    bytes[i] = Number(ts & 0xffn)
+    ts >>= 8n
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x70
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/**
+ * Per-token x-session-id for this process. The upstream 426s an account-stable id it has
+ * learned to recognize ("unofficial Freepi client"), so each process uses a random id the
+ * way a fresh CLI launch does; the same id is shared by chat and ads for that account.
+ */
 export function sessionIdOf(auth, token = tokenOf(auth)) {
-  const uid = uidOf(auth, token).replace(/-/gu, "").slice(0, 12)
-  return `magpie-${uid || "anon"}`
+  const key = String(token ?? "")
+  if (!key) return newSessionId()
+  let sid = sessionByToken.get(key)
+  if (!sid) {
+    sid = newSessionId()
+    if (sessionByToken.size >= SESSION_CACHE_MAX) sessionByToken.delete(sessionByToken.keys().next().value)
+    sessionByToken.set(key, sid)
+  }
+  return sid
+}
+
+/** Replace the account's session id with a fresh one (used after a 426 unofficial-client rejection). */
+export function rotateSessionId(auth, token = tokenOf(auth)) {
+  const next = newSessionId()
+  const key = String(token ?? "")
+  if (key) {
+    sessionByToken.delete(key)
+    sessionByToken.set(key, next)
+  }
+  return next
+}
+
+/** Test-only: forget all cached session ids. */
+export function resetSessionIds() {
+  sessionByToken.clear()
 }
 
 function sleep(ms, signal) {

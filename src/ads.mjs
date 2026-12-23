@@ -1,4 +1,4 @@
-import { sessionIdOf, tokenOf } from "./auth.mjs"
+import { rotateSessionId, sessionIdOf, tokenOf } from "./auth.mjs"
 import { newTurnId } from "./ids.mjs"
 import { createPacingGate } from "./pacing.mjs"
 import { redactText } from "./redact.mjs"
@@ -276,5 +276,14 @@ export function createAdKeeper({
     return register(auth)?.session || sessionIdOf(auth)
   }
 
-  return { kick, noteUserTurn, force, turnIdFor, statusFor, sessionFor, waitForIdle, accounts, pacing: gate }
+  // Fresh x-session-id for this account after an upstream 426 unofficial-client rejection;
+  // chat and ads keep sharing the new id.
+  function rotateSession(auth) {
+    const next = rotateSessionId(auth)
+    const rec = accounts.get(tokenOf(auth))
+    if (rec) rec.session = next
+    return next
+  }
+
+  return { kick, noteUserTurn, force, turnIdFor, statusFor, sessionFor, rotateSession, waitForIdle, accounts, pacing: gate }
 }

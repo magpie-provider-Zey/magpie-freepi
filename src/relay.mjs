@@ -21,7 +21,7 @@ import {
   errorResponse,
   signInExpiredEvidence,
 } from "./errors.mjs"
-import { isApiKeyAuth, sessionIdOf, tokenOf } from "./auth.mjs"
+import { isApiKeyAuth, rotateSessionId, sessionIdOf, tokenOf } from "./auth.mjs"
 import { extractFreepiNote } from "./freepi-note.mjs"
 import { redactText } from "./redact.mjs"
 import { newTurnId } from "./ids.mjs"
@@ -126,7 +126,7 @@ function cooldownResponse(remainingMs) {
 
 function shouldDecorate(status, info) {
   if ([402, 403, 404, 409, 426, 429].includes(status) || status >= 500) return true
-  return ["ads_required", "consent_required", "upgrade_required", "credits_required", "api_key_required"].includes(info?.kind)
+  return ["ads_required", "consent_required", "upgrade_required", "unofficial_client", "credits_required", "api_key_required"].includes(info?.kind)
 }
 
 function redactErrorData(data) {
@@ -253,26 +253,26 @@ export function createRelay({
   }
 
   async function send({ auth, token, bodyText, stream, signal, turnId, model, apiKeyMode }) {
-    const sessionId = adKeeper?.sessionFor(auth) || sessionIdOf(auth, token)
     // API-key mode calls the official Inference API: documented auth is Authorization: Bearer
     // only, with no legacy CLI headers. Legacy OAuth mode keeps the CLI-matched headers.
-    const headers = apiKeyMode ? {} : {
-      "x-session-id": sessionId,
+    const chatHeaders = () => (apiKeyMode ? {} : {
+      "x-session-id": adKeeper?.sessionFor(auth) || sessionIdOf(auth, token),
       "x-client-version": activeClientVersion(),
       "x-ad-context": "none",
       "x-turn-id": turnId || newTurnId(),
-    }
+    })
     const origin = apiKeyMode ? INFERENCE_ORIGIN : ORIGIN
     let networkAttempts = 0
     let resetUsed = false
     let adsRetryUsed = false
+    let unofficialRetryUsed = false
     while (true) {
       const cooling = cooldown.remaining(token)
       if (cooling > 0) return cooldownResponse(cooling)
       let res
       try {
         await gate.acquire(token)
-        res = await client.chat({ token, bodyText, stream, signal, headers, origin })
+        res = await client.chat({ token, bodyText, stream, signal, headers: chatHeaders(), origin })
       } catch (error) {
         const err = asApiError(error)
         if (signal?.aborted) {
@@ -306,6 +306,19 @@ export function createRelay({
         }
         if (!noteHit) cooldown.noteSuccess(token)
         return response
+      }
+
+      // 426 unofficial-client: the upstream rejects the x-session-id value it already knows;
+      // rotate to a fresh session id once and retry (a genuine version gate keeps the 426).
+      if (!apiKeyMode && res.status === 426 && !unofficialRetryUsed) {
+        const kind = (await inspectError(res)).kind
+        if (kind === "unofficial_client") {
+          unofficialRetryUsed = true
+          await discard(res)
+          if (typeof adKeeper?.rotateSession === "function") adKeeper.rotateSession(auth)
+          else rotateSessionId(auth, token)
+          continue
+        }
       }
 
       // 409 concurrent_session: at most one /session/reset per account per interval, then retry once

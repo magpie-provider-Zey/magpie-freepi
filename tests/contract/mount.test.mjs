@@ -91,7 +91,7 @@ test("loader 返回 baseURL / fetch，并给上游带 Bearer token", async () =>
   assert.ok(chatCall)
   assert.equal(chatCall.init.headers.get("authorization"), `Bearer ${TOKEN}`)
   assert.equal(chatCall.init.headers.get("accept"), "text/event-stream")
-  assert.match(chatCall.init.headers.get("x-session-id"), /^magpie-/u)
+  assert.match(chatCall.init.headers.get("x-session-id"), /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
   assert.equal(chatCall.init.headers.get("x-client-version"), CLIENT_VERSION)
   assert.match(chatCall.init.headers.get("x-turn-id"), /^[0-9a-f-]{36}$/u)
   assert.equal(chatCall.init.headers.get("x-ad-context"), "none")
