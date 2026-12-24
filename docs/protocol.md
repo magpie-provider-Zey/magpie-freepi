@@ -70,6 +70,9 @@ POST /v1/chat/completions  → OpenAI 兼容对话（流式/非流式）
   由 magpie 保存为 `{type:"api", key}`；不打印 Key、不把 Key 发往旧版 `/me`/广告/`/client-version`。
   API Key 模式的 `usage` 返回空窗口（官方未公开额度接口）。
 - `scripts/probe-live.mjs` 默认 dry-run；`--live` 才发请求；`FREEPI_API_KEY` 走新端点，`FREEPI_TOKEN` 走旧版。
+  旧版 OAuth 模式经 `apiModelIdOf` 发上游 raw id `deepseek-v4.1-flash`（公开 id `deepseek-v4.1-flash-1214` 不是上游模型名，
+  2026-12-24 实测直发上游 403 `model_requires_credits`，直发 raw id 200）；dry-run 计划带 `upstreamModel`；
+  `/ads/next` HTTP 204 记为广告跳过；chat 426 `unofficial Freepi client` 换一次会话 id 重试。
 
 ## 广告保活
 
@@ -105,7 +108,7 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
 
 - 这是 free-pi-cli 0.6.36 真正用的目录，不是 freepi.ai/models 的网页表。
 - CLI 的默认优先用目录里的 `default_model`（当前 `particle`）；缺失或指向不可用条目时回退 `models[0]`（第一条非 defense）。
-- `unavailable: true` 的模型不列，免得用户选中必报错。
+- `unavailable: true` 的模型不列，免得用户选中必报错（上游实时目录字段，不是本地写死的不可用列表；2026-12-24 实测只 `ling-3.0-flash`，直发上游 409 `model_at_capacity`）。
 - 目录一天变不了几次。缓存 10 分钟；失败后 30 秒内直接回兜底。
 - 静态兜底 `MODEL_DEFS` 与 2026-12-17 的可用模型一致（**32 个**）。
   `free=true` 只给 Free Unlimited 的 3 个；`rate` 是官方 `usage_x`。
@@ -156,12 +159,14 @@ free-pi-cli 0.6.23 起（本机补丁 0.6.36）的真实行为（pi-ads）：
     超时或读流失败会发出 SSE error 帧（`stream_first_chunk_timeout` / `stream_idle_timeout` / `stream_error`）后结束。
   - 不做整段缓冲，按行实时转换。
 - 非 2xx 状态码、正文与头（含 `Retry-After`）原样透传，不本地改写；仅在 JSON 错误体上追加中文
-  `hint` 字段（同时加 ASCII 响应头 `x-freepi-error-kind`），不改上游 `code`/`message`。
+  `hint` 字段（同时加 ASCII 响应头 `x-freepi-error-kind`），不改上游 `code`/`message`。错误响应另带
+  `x-magpie-error-model` 头（实际发往上游的模型 id），JSON 错误体顶层与 `error` 对象补 `model`（上游已有则不动），
+  便于定位是哪个 id 出错。
   例外（自动恢复）：`409 concurrent_session` 每账号 60 秒间隔内最多一次 `POST /session/reset`（失败忽略），再按 `Retry-After`/正文 `retry_after_seconds`/`clears_at` 等待（无则用默认重试延迟，封顶 30 秒）重试一次；重试仍 409 就原样透传。`426` 且正文为 `unofficial Freepi client`（`unofficial_client`）时换一个新会话 id 重试一次，仍 426 原样透传；版本门槛类 426 不重试。`403 ads_required` 在广告保活开启时调用一次 `force` 补看广告（`/ads/next` → `/ads/impression`），成功才重试一次，失败或关闭保活时原样透传 403。
 - 请求体字段保守归一：只在键缺失时把 `developer` 角色映射为 `system`（请求里没有 `system` 角色消息时）、`max_completion_tokens` 映射为 `max_tokens`；未知字段与已存在的键不动。
 - 401 仅在正文/业务码有登录失效证据时加 `X-Magpie-Sign-In: expired`；裸 401 不加头。
 - 402 加 `X-Magpie-Sign-In: kept`。
-- 403 / 404 / 426 / 429 / 5xx 保留状态与头；403/404/426/429/5xx 按 `errors.mjs` 的 `classifyUpstream` 给出中文 hint。
+- 400/403/404/426/429/5xx 保留状态与头；400/403/404/426/429/5xx 按 `errors.mjs` 的 `classifyUpstream` 给出中文 hint；错误响应带 `x-magpie-error-model` 与 `model`。
 - 按账号短冷却：402 取 `/me` 的 `refill_at` 剩余时长（未知/非法/已过期回落 5 分钟）、403（通用/风控）1 分钟、429 按 `Retry-After`（缺省 60 秒，上限 30 分钟）；
   冷却期内在本地回 429 `account_cooldown` + `Retry-After`，不发上游。模型级 403（`model_requires_credits` /
   `premium_allowance` / `reward_required` / `ads_required` / `consent_required`）不触发账号冷却。

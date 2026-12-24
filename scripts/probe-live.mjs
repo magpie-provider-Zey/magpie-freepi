@@ -12,6 +12,7 @@ import {
   ORIGIN,
   activeClientVersion,
   adoptClientVersion,
+  apiModelIdOf,
 } from "../src/provider.mjs"
 import { redactText } from "../src/redact.mjs"
 
@@ -44,6 +45,8 @@ if (!apiKey && !token && accountsPath) {
   }
 }
 
+const LEGACY_PUBLIC_MODEL = "deepseek-v4.1-flash-1214"
+const legacyUpstreamModel = apiModelIdOf(LEGACY_PUBLIC_MODEL)
 const apiKeyMode = Boolean(apiKey)
 const plan = {
   dryRun: !live,
@@ -51,7 +54,8 @@ const plan = {
   origin: apiKeyMode ? INFERENCE_ORIGIN : ORIGIN,
   baseURL: apiKeyMode ? INFERENCE_BASE : BASE,
   chatEndpoint: `${apiKeyMode ? INFERENCE_BASE : BASE}/chat/completions`,
-  model: apiKeyMode ? OFFICIAL_API_MODEL_ID : "deepseek-v4.1-flash-1214",
+  model: apiKeyMode ? OFFICIAL_API_MODEL_ID : LEGACY_PUBLIC_MODEL,
+  ...(apiKeyMode ? {} : { upstreamModel: legacyUpstreamModel }),
   ads: apiKeyMode ? "skipped (API key mode)" : "enabled (legacy OAuth mode)",
   note: live
     ? "live：会发真实上游请求（legacy OAuth 模式还会看一次广告）"
@@ -119,9 +123,11 @@ if (catalogResponse.status === 200 && catalogResponse.data?.latest) {
 const keeper = createAdKeeper({ client })
 const auth = { access: token, uid: profile.user_id }
 const adResult = await keeper.force(auth)
-console.log(`ads ${adResult?.ok ? "ok" : "FAILED"}${adResult?.error ? `：${redactText(adResult.error)}` : ""}`)
+const adOk = adResult?.ok === true
+const adNoFill = !adOk && /HTTP 204\b/u.test(String(adResult?.error ?? ""))
+console.log(adOk ? "ads ok" : adNoFill ? "ads skipped：no ad fill (HTTP 204)" : `ads FAILED：${redactText(adResult?.error ?? "")}`)
 
-const chatResponse = await client.chat({
+const chatRequest = () => client.chat({
   token,
   stream: false,
   headers: {
@@ -131,12 +137,22 @@ const chatResponse = await client.chat({
     "x-turn-id": keeper.turnIdFor(auth),
   },
   bodyText: JSON.stringify({
-    model: "deepseek-v4.1-flash-1214",
+    // 上游只认 raw id：公开 id deepseek-v4.1-flash-1214 直发上游会被当成另一个模型（403 model_requires_credits）。
+    model: legacyUpstreamModel,
     messages: [{ role: "user", content: "Reply with the single word OK." }],
     max_tokens: 64,
     stream: false,
   }),
 })
+let chatResponse = await chatRequest()
+if (chatResponse.status === 426) {
+  const rejected = await chatResponse.clone().text().catch(() => "")
+  if (/unofficial\s+(?:freepi|free-?pi)\s+client/iu.test(rejected)) {
+    keeper.rotateSession(auth)
+    console.log("chat 426 unofficial client -> rotated x-session-id, retrying once")
+    chatResponse = await chatRequest()
+  }
+}
 const text = await chatResponse.text()
 let content = ""
 let model = ""
@@ -149,5 +165,5 @@ try {
 console.log(`chat ${chatResponse.status} model=${redactText(model) || "?"} content=${JSON.stringify(redactText(content))}`)
 if (chatResponse.status !== 200) console.log(redactText(text).slice(0, 400))
 
-if (chatResponse.status !== 200 || !adResult?.ok) process.exit(1)
+if (chatResponse.status !== 200 || (!adOk && !adNoFill)) process.exit(1)
 console.log("✓ 真机自检通过")

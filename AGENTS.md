@@ -11,9 +11,11 @@ npm run check     # 形状 / 选项 / 文档事实 / 无本机路径检查
 npm run doctor    # 只读体检（登录态 / 版本 / 目录 / 广告状态，不发广告或对话）
 node scripts/probe-live.mjs               # 默认 dry-run：不联网，只打印端点/模型/模式
 FREEPI_API_KEY=... node scripts/probe-live.mjs --live   # API Key 真机探测（新端点）
-FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（花少量额度，含一次广告）
+FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（花少量额度，含一次广告；按 raw id deepseek-v4.1-flash 发上游）
 # node scripts/probe-live.mjs --accounts <accounts.json | plugin-auth.json>
 ```
+
+`probe-live.mjs` 旧版模式经 `apiModelIdOf` 发上游 raw id（公开 id `deepseek-v4.1-flash-1214` 不是上游模型名，直发会 403 `model_requires_credits`）；dry-run 计划带 `upstreamModel`；`/ads/next` HTTP 204 记为广告跳过；chat 426 `unofficial Freepi client` 换一次会话 id 重试。
 
 ## 六条不能改坏的规则
 
@@ -28,6 +30,7 @@ FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（�
    冷却期回 `429 account_cooldown` + `Retry-After`（模型级 403 不冷却；402 取 `/me` `refill_at` 剩余时长，未知回落 5 分钟）。
 3. **非 2xx 原样透传（带两处有限自愈）**：
    - 上游状态码、`code`/`message`、必要头（含 `Retry-After`）不改写；仅在 JSON 错误体上追加中文 `hint`（`error.hint` 同步）与 ASCII 头 `x-freepi-error-kind`；
+     错误响应带 `x-magpie-error-model` 头（实际发往上游的模型 id），JSON 错误体顶层与 `error` 对象补 `model`（上游已有则不动）；400/422 也加 `bad_request` hint；
    - 自动重试只限：网络错误（600ms + 抖动，一次）；`409 concurrent_session`（每账号 60 秒间隔内最多一次 `POST /session/reset` 后按 `Retry-After`/`retry_after_seconds`/`clears_at` 等待，缺省重试延迟、封顶 30 秒，重试一次）；`403 ads_required`（广告保活开启时 `adKeeper.force` 补看一次广告，成功才重试一次，每请求一次上限）。其余非 2xx 不重试；
    - `401` 仅在正文/业务码有登录失效证据时加 `X-Magpie-Sign-In: expired`，裸 401 不加头；
    - `402` 加 `X-Magpie-Sign-In: kept`，保留上游状态与正文；
@@ -40,7 +43,7 @@ FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版真机探测（�
 5. **没有 refresh 端点**：token 是 90 天 JWT。不要伪造续期；过期后 401 即可。
 6. **模型表来自官方 CLI 的 `/client-version`**：`src/catalog.mjs` 调
    `GET /client-version`，按 `free` / `usage_x` / `section` / `note` 生成条目，
-   过滤 `unavailable: true`（当前是 2 个 Gemini）；默认优先目录 `default_model`，缺失时回退
+   过滤 `unavailable: true`（上游实时目录字段，不是本地写死的不可用列表）；默认优先目录 `default_model`，缺失时回退
    第一条非 defense。拉不到才回退 `src/provider.mjs` 的 `MODEL_DEFS`（2026-12-17 线上 **32 个**可用模型）；
    `config` 与 `provider.models` 共用同一目录 store。上下文/输出取核实值（`MODEL_LIMITS`，2026-12-18
    `freepi.ai/models/compare.md` + OpenRouter `stats_id` 复核）：真实上下文 >= 1,000,000 的 17 个统一写

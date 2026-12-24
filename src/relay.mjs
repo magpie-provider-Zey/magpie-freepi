@@ -125,8 +125,8 @@ function cooldownResponse(remainingMs) {
 }
 
 function shouldDecorate(status, info) {
-  if ([402, 403, 404, 409, 426, 429].includes(status) || status >= 500) return true
-  return ["ads_required", "consent_required", "upgrade_required", "unofficial_client", "credits_required", "api_key_required"].includes(info?.kind)
+  if ([400, 402, 403, 404, 409, 422, 426, 429].includes(status) || status >= 500) return true
+  return ["ads_required", "consent_required", "upgrade_required", "unofficial_client", "credits_required", "api_key_required", "bad_request"].includes(info?.kind)
 }
 
 function redactErrorData(data) {
@@ -153,16 +153,26 @@ async function inspectError(res) {
   return { text, data, ...classifyUpstream(res.status, data, text) }
 }
 
-function decorateError(res, { signIn = "", info }) {
+function withUpstreamModel(res, upstreamModel) {
+  if (!upstreamModel) return res
+  const headers = new Headers(res.headers)
+  headers.set("x-magpie-error-model", upstreamModel)
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+}
+
+function decorateError(res, { signIn = "", info, upstreamModel = "" }) {
   const headers = new Headers(res.headers)
   if (signIn) headers.set("x-magpie-sign-in", signIn)
   if (info?.kind) headers.set("x-freepi-error-kind", info.kind)
+  if (upstreamModel) headers.set("x-magpie-error-model", upstreamModel)
   if (info?.hint && info.data && typeof info.data === "object" && !Array.isArray(info.data)) {
     const data = redactErrorData(info.data)
     if (typeof data.hint !== "string" || data.hint === "") data.hint = info.hint
+    if (upstreamModel && data.model === undefined) data.model = upstreamModel
     if (data.error && typeof data.error === "object" && !Array.isArray(data.error)) {
       data.error = { ...data.error }
       if (typeof data.error.hint !== "string" || data.error.hint === "") data.error.hint = info.hint
+      if (upstreamModel && data.error.model === undefined) data.error.model = upstreamModel
     }
     headers.delete("content-length")
     headers.delete("content-encoding")
@@ -176,7 +186,7 @@ function decorateError(res, { signIn = "", info }) {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
-async function passThrough(res, { cooldownGate, token, refillAt = "" } = {}) {
+async function passThrough(res, { cooldownGate, token, refillAt = "", upstreamModel = "" } = {}) {
   const status = res.status
 
   if (status === 401) {
@@ -189,11 +199,12 @@ async function passThrough(res, { cooldownGate, token, refillAt = "" } = {}) {
     }
     if (!signInExpiredEvidence(data, text)) {
       const note = extractFreepiNote(data, text)
-      if (!note) return res
-      return decorateError(res, { info: { text, data, ...classifyUpstream(status, data, text) } })
+      if (!note) return withUpstreamModel(res, upstreamModel)
+      return decorateError(res, { info: { text, data, ...classifyUpstream(status, data, text) }, upstreamModel })
     }
     const headers = new Headers(res.headers)
     headers.set("x-magpie-sign-in", "expired")
+    if (upstreamModel) headers.set("x-magpie-error-model", upstreamModel)
     return new Response(res.body, { status, statusText: res.statusText, headers })
   }
 
@@ -204,12 +215,13 @@ async function passThrough(res, { cooldownGate, token, refillAt = "" } = {}) {
   const signIn = status === 402 ? "kept" : ""
 
   if (!shouldDecorate(status, info)) {
-    if (!signIn) return res
     const headers = new Headers(res.headers)
-    headers.set("x-magpie-sign-in", signIn)
+    if (signIn) headers.set("x-magpie-sign-in", signIn)
+    if (upstreamModel) headers.set("x-magpie-error-model", upstreamModel)
+    if (!signIn && !upstreamModel) return res
     return new Response(res.body, { status, statusText: res.statusText, headers })
   }
-  return decorateError(res, { signIn, info })
+  return decorateError(res, { signIn, info, upstreamModel })
 }
 
 export function createRelay({
@@ -252,7 +264,7 @@ export function createRelay({
     }
   }
 
-  async function send({ auth, token, bodyText, stream, signal, turnId, model, apiKeyMode }) {
+  async function send({ auth, token, bodyText, stream, signal, turnId, model, upstreamModel = "", apiKeyMode }) {
     // API-key mode calls the official Inference API: documented auth is Authorization: Bearer
     // only, with no legacy CLI headers. Legacy OAuth mode keeps the CLI-matched headers.
     const chatHeaders = () => (apiKeyMode ? {} : {
@@ -362,7 +374,7 @@ export function createRelay({
       const refillAt = res.status === 402 && typeof usageReader?.refillAt === "function"
         ? await Promise.resolve(usageReader.refillAt(auth)).then((value) => String(value ?? ""), () => "")
         : ""
-      return await passThrough(res, { cooldownGate: cooldown, token, refillAt })
+      return await passThrough(res, { cooldownGate: cooldown, token, refillAt, upstreamModel })
     }
   }
 
@@ -461,7 +473,7 @@ export function createRelay({
     if (!turnId && !apiKeyMode) turnId = newTurnId()
 
     try {
-      return await send({ auth, token, bodyText, stream, signal, turnId, model: publicModel, apiKeyMode })
+      return await send({ auth, token, bodyText, stream, signal, turnId, model: publicModel, upstreamModel: model, apiKeyMode })
     } catch (error) {
       const err = asApiError(error)
       return errorResponse(err.status || 502, err.code || CODES.upstreamError, err.message)

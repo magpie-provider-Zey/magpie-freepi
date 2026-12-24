@@ -31,3 +31,22 @@ test("probe-live.mjs: dry-run with FREEPI_API_KEY shows official base/model and 
   assert.equal(plan.model, "deepseek-v4.1-flash")
   assert.equal(run.stdout.includes("test-key"), false)
 })
+
+test("probe-live.mjs: legacy dry-run probes the upstream raw id, not the public Magpie id", () => {
+  const env = { ...process.env }
+  delete env.FREEPI_TOKEN
+  delete env.FREEPI_API_KEY
+  const run = spawnSync(process.execPath, ["scripts/probe-live.mjs"], { cwd: ROOT, env, encoding: "utf8" })
+  assert.equal(run.status, 0, run.stderr)
+  const plan = JSON.parse(run.stdout)
+  assert.equal(plan.model, "deepseek-v4.1-flash-1214")
+  assert.equal(plan.upstreamModel, "deepseek-v4.1-flash")
+  const apiRun = spawnSync(process.execPath, ["scripts/probe-live.mjs"], {
+    cwd: ROOT,
+    env: { ...env, FREEPI_API_KEY: "test-key" },
+    encoding: "utf8",
+  })
+  const apiPlan = JSON.parse(apiRun.stdout)
+  assert.equal(apiPlan.model, "deepseek-v4.1-flash")
+  assert.equal("upstreamModel" in apiPlan, false)
+})

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.18 本地打磨 r16 — 2026-12-24（未发布）
+
+同类 id 映射排查（对比 OfficeAce 把公开 id 映射回旧裸 id 发上游的问题）：
+
+- `scripts/probe-live.mjs`：旧版 OAuth 真机探测之前把公开 id `deepseek-v4.1-flash-1214` 直接发上游，实测上游回 `403 model_requires_credits`（上游只认 raw id `deepseek-v4.1-flash`，直发 raw id 200）；改为经 `apiModelIdOf` 映射后发 raw id。dry-run 计划多打印 `upstreamModel`（仅旧版 OAuth 模式）。
+- `scripts/probe-live.mjs`：广告位无填充（`/ads/next` HTTP 204）时记为 `ads skipped：no ad fill (HTTP 204)`，不再判失败挡掉后面的 chat 自检；chat 命中 426 `unofficial Freepi client` 时换一次 `x-session-id` 重试（与 relay 一致）。
+- `src/relay.mjs`：非 2xx 兜底增加 400/422 的 `bad_request` hint；错误响应加 `x-magpie-error-model` 头（实际发往上游的模型 id），JSON 错误体的顶层与 `error` 对象补 `model`，便于看出是哪个 id 出错。上游 `code`/`message`/状态码/原有头保持原样。
+- 排查结论：静态表 32 条公开 id 与 `api.id` 逐条一致，只有 `deepseek-v4.1-flash-1214 → deepseek-v4.1-flash` 一条映射且上游 raw id 实测 200；目录 `unavailable: true` 读的是上游实时字段（当前仅 `ling-3.0-flash`，实测 409 `model_at_capacity`），不是本地写死的旧结论。
+- 测试：`tests/contract/probe.test.mjs`（legacy dry-run 带 `upstreamModel`、API Key 模式不带）、`tests/contract/relay-resilience.test.mjs`（403/404/400/429 错误带 `x-magpie-error-model` 与 `error.model`、无别名模型用请求 id）；`node --test` 226/226 通过；`node scripts/check.mjs` 通过。
+- 文档：`README.md`、`AGENTS.md`、`ERROR-CODES.md`、`docs/protocol.md` 同步错误模型 id 与 probe-live 行为。
+- 未验证：上游对未知模型名不报错（实测未知 id 200 并回落 `deepseek-v4.1-flash`），因此无法靠 404 判断别名错配；本次以「直发 raw id 200 / 直发公开 id 403」实测为准。
+
 ## 0.1.18 本地打磨 r15 — 2026-12-24（未发布）
 
 修复 `freepi/deepseek-v4.1-flash-1214` 经 3426 实发 426「You are using an unofficial Freepi client」：

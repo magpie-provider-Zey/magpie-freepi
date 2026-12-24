@@ -536,3 +536,31 @@ test("relay redacts auth errors and network retry uses delay + jitter", async ()
   assert.deepEqual(sleeps, [900])
   assert.equal(retryClient.chatCalls.length, 2)
 })
+
+test("relay errors carry the upstream model id that failed: x-magpie-error-model header + error.model", async () => {
+  const cases = [
+    { status: 403, body: { code: "model_requires_credits", message: "This model needs premium credits." }, kind: "credits_required" },
+    { status: 404, body: { code: "model_not_found", message: "no such model" }, kind: "model_unavailable" },
+    { status: 400, body: { error: { message: "bad param", code: "bad_request" } }, kind: "bad_request" },
+    { status: 429, body: { code: "concurrent", message: "one request at a time" }, kind: "rate_limited" },
+  ]
+  for (const item of cases) {
+    const client = clientFrom([json(item.body, item.status)])
+    const response = await relayFor(client)(CHAT_URL, chatInit({ model: "freepi/deepseek-v4.1-flash-1214", messages: [] }))
+    assert.equal(response.status, item.status, String(item.status))
+    assert.equal(response.headers.get("x-freepi-error-kind"), item.kind, String(item.status))
+    assert.equal(response.headers.get("x-magpie-error-model"), "deepseek-v4.1-flash", String(item.status))
+    const body = await response.json()
+    assert.equal(body.model, "deepseek-v4.1-flash", "top-level error.model is the upstream id")
+    if (item.body.error) assert.equal(body.error.model, "deepseek-v4.1-flash", "nested error.model is the upstream id")
+    assert.equal(JSON.parse(client.chatCalls[0].bodyText).model, "deepseek-v4.1-flash", "upstream got raw id")
+  }
+})
+
+test("relay errors for a model without an alias use the requested id as upstream model", async () => {
+  const client = clientFrom([json({ code: "model_requires_credits", message: "credits" }, 403)])
+  const response = await relayFor(client)(CHAT_URL, chatInit({ model: "kimi-k3.1-pro", messages: [] }))
+  assert.equal(response.headers.get("x-magpie-error-model"), "kimi-k3.1-pro")
+  const body = await response.json()
+  assert.equal(body.model, "kimi-k3.1-pro")
+})

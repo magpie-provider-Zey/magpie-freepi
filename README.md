@@ -31,7 +31,7 @@
 - 流式对话：支持流式与非流式；所有 2xx 成功响应经安全网把 `model` 统一改写为请求的公开模型 id（上游 raw id、`deepseek-ai/...` 等厂商池标签与真实换模型都不透传，旧 raw 请求也归一公开 id），`reasoning_content` ↔ `reasoning` 双写、缺 `[DONE]` 自动补齐、收到 `[DONE]` 立即停读，并有首包与空闲超时。非流式 2xx 即使没有 json content-type 也会尝试解析 JSON 并改写。
 - 只读钩子（`loader` / `provider.models` / `usage`）不触发广告。
 - 同账号的广告与对话串行执行并带小幅抖动。
-- 非 2xx 错误保留状态码、`code` / `message` 与 `Retry-After`，只在 JSON 错误体追加中文 `hint`（`error.hint`）和 `x-freepi-error-kind` 头；插件不自动换号。例外：`409 concurrent_session` 会在同账号 60 秒间隔内最多一次 `POST /session/reset` 后按 `Retry-After` 重试一次；`403 ads_required` 会在广告保活开启时补看一次广告（`/ads/next` → `/ads/impression`）后重试一次；网络错误重试一次。
+- 非 2xx 错误保留状态码、`code` / `message` 与 `Retry-After`，只在 JSON 错误体追加中文 `hint`（`error.hint`）和 `x-freepi-error-kind` 头，并带 `x-magpie-error-model` 头（实际发往上游的模型 id）以及 JSON 错误体的 `model` / `error.model`，一眼看出是哪个 id 出错；插件不自动换号。例外：`409 concurrent_session` 会在同账号 60 秒间隔内最多一次 `POST /session/reset` 后按 `Retry-After` 重试一次；`403 ads_required` 会在广告保活开启时补看一次广告（`/ads/next` → `/ads/impression`）后重试一次；网络错误重试一次。
 - 冷却：收到 402 / 403 / 429 后进入账号级短冷却（402 取 `/me` 的 `refill_at` 剩余时长、未知或已过期回落 5 分钟；403 为 1 分钟；429 按 `Retry-After`，缺省 60 秒；上限 30 分钟），期间返回 `429 account_cooldown` 与 `Retry-After`。200 响应命中旧接口 `Note from Freepi:` 提示并按 `api_key_required` 拦截后也冷却 1 分钟；非 2xx 的 `api_key_required` 不触发冷却。
 - 请求体字段保守归一（仅在目标键缺失时）：`developer` 角色改为 `system`（请求里没有 `system` 消息时）、`max_completion_tokens` 改名为 `max_tokens`；未知字段和已存在的键保持原样。
 - 错误文本、日志与探测输出统一经 `src/redact.mjs` 脱敏（Bearer / JWT / token 字段 / `ref` 查询参数）。
@@ -135,8 +135,10 @@ npm run doctor           # 只读体检：登录态、CLIENT_VERSION vs min/late
 node scripts/doctor.mjs --accounts <accounts.json>
 node scripts/probe-live.mjs            # 默认 dry-run：只打印将调用的端点/模型，不联网
 FREEPI_API_KEY=... node scripts/probe-live.mjs --live   # 联网 API Key 探测（发一次 chat）
-FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版联网探测（发一次广告与 chat）
+FREEPI_TOKEN=... node scripts/probe-live.mjs --live     # 旧版联网探测（发一次广告与 chat；按 raw id deepseek-v4.1-flash 发上游）
 ```
+
+`probe-live.mjs` 的旧版 OAuth 模式按插件同一映射发送上游 raw id `deepseek-v4.1-flash`（公开 id `deepseek-v4.1-flash-1214` 不是上游模型名，直发会 403 `model_requires_credits`）；dry-run 计划里的 `upstreamModel` 显示实际发送的 id。广告位无填充（HTTP 204）记为跳过，不挡后面的 chat 自检；chat 遇到 426 `unofficial Freepi client` 时换一次会话 id 重试。
 
 CI（`.github/workflows/test.yml`）在 push / PR 时跑语法检查、`npm test`、`npm run check` 与离线 doctor；联网脚本不进 CI。
 

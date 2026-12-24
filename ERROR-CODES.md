@@ -45,9 +45,9 @@
 | `2xx` 非流式 | 解析 JSON 并把 `model` 改写为请求的公开模型 id（非 JSON 原样返回） | 即使 content-type 不是 JSON 也尝试解析；201/202 同样处理；正文（JSON content 或纯文本）识别到 `Note from Freepi:` 时改为 `403 api_key_required` JSON 错误（含 `hint`、`error.hint`、`upstream_message` 脱敏原文、`x-freepi-error-kind: api_key_required`），不返回 `choices`；命中后该账号冷却 1 分钟 |
 | `401` | 原样透传；有登录失效证据时加 `X-Magpie-Sign-In: expired` | 裸 401 不写头 |
 | `402` | 原样透传并加 `X-Magpie-Sign-In: kept`；JSON 错误体追加 `hint` | 保留额度耗尽正文；触发账号冷却：取 `/me` 的 `refill_at` 剩余时长，未知或已过期回落 5 分钟 |
-| `403 / 404 / 409 / 426 / 429 / 5xx` | 原样透传；JSON 错误体追加 `hint`（`error.hint` 同步），加 `x-freepi-error-kind` | 保留上游状态、`code`/`message`、`Retry-After`；403/429 触发账号短冷却（模型级 403 除外）。例外：`409 concurrent_session` 先每账号 60 秒最多一次 `/session/reset` 再重试一次；`403 ads_required` 在广告保活开启时补看一次广告后重试一次，仍失败才透传 |
+| `403 / 404 / 409 / 426 / 429 / 5xx` | 原样透传；JSON 错误体追加 `hint`（`error.hint` 同步），加 `x-freepi-error-kind` 与 `x-magpie-error-model`（实际发往上游的模型 id），JSON 错误体补 `model` / `error.model` | 保留上游状态、`code`/`message`、`Retry-After`；403/429 触发账号短冷却（模型级 403 除外）。例外：`409 concurrent_session` 先每账号 60 秒最多一次 `/session/reset` 再重试一次；`403 ads_required` 在广告保活开启时补看一次广告后重试一次，仍失败才透传 |
 | `5xx` | 原样透传 | 不改写成 503 |
-| `400`（上游参数错） | 原样透传 | 保留厂商 message |
+| `400`（上游参数错） | 原样透传并追加 `bad_request` hint | 保留厂商 message；同样带 `x-magpie-error-model` 与 `model` |
 | 账号冷却中 | `429 account_cooldown` + `Retry-After` | 不发上游 |
 | 网络错误 | `503 upstream_unavailable` | 可重试（600ms + 0–300ms 抖动，一次） |
 | `409 concurrent_session` | 先 `POST /session/reset`（每账号 60 秒最多一次）再重试一次；仍失败透传 | 等待取 `Retry-After` / `retry_after_seconds` / `clears_at`，缺省重试延迟，封顶 30 秒 |
@@ -59,10 +59,11 @@
 
 - 403：区分 `ads_required` / `consent_required` / 积分档位（`model_requires_credits`、`premium_allowance`、`reward_required`）、对话归属（`conversation_ownership`：上游提示对话属于另一个 free-pi 账号）、旧接口限制（`api_key_required`：提示到 https://freepi.ai/dashboard/api 创建 API Key、新 base URL https://inference.freepi.ai/v1、模型 deepseek-v4.1-flash）与通用风控/内容过滤。
 - 404：模型或接口不存在，提示刷新模型列表。
+- 400 / 422：上游拒绝了请求参数，`bad_request` hint；同 403/404 一样带出错的模型 id（`x-magpie-error-model`、`model`）。
 - 426 / `upgrade_required`（含 503）：提示客户端版本过旧，需更新 `CLIENT_VERSION`。
 - 429：提示按 `Retry-After` 等待或换账号。
 - 5xx：提示上游异常，可稍后重试或换账号。
-- hint 只新增字段/响应头，不改上游 `code`、`message`、状态码与头。
+- 每个非 2xx 响应都带 `x-magpie-error-model`（实际发往上游的模型 id，公开 id 映射后是 raw id），JSON 错误体补 `model` / `error.model`，用来定位是哪个 id 出错。hint 只新增字段/响应头，不改上游 `code`、`message`、状态码与头。
 
 ## 流式通道
 
@@ -83,4 +84,4 @@
 - [ ] 流式 200 经 SSE 安全网：补 `[DONE]`、停读、首包/空闲超时
 - [ ] `Note from Freepi:` 提示不作为 assistant 文本返回；hint 指向 API Key 创建页、新 base URL 与 `deepseek-v4.1-flash`；原文脱敏（含 `ref`）
 - [ ] 错误/日志/探测输出经 `src/redact.mjs` 脱敏
-- [ ] 403/404/426/429/5xx 保留状态与头并带中文 hint
+- [ ] 403/404/426/429/5xx 保留状态与头并带中文 hint；错误响应带 `x-magpie-error-model` 与 `model`
